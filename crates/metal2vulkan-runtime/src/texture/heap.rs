@@ -3241,6 +3241,7 @@ impl Device {
         remade: &mut Remade,
     ) -> Result<Vec<ImageSwap>, Error> {
         let (memory, base) = pages.memory();
+        #[cfg(unix)]
         let dma_buf = pages.over_dma_buf();
         let copied = pages.copied().then(|| pages.type_index());
         // A copy in fresh pages the runtime imported (`fresh_pages.rs`) takes images made for
@@ -3259,6 +3260,7 @@ impl Device {
             if swaps.iter().any(|swap| swap.is_of(image)) {
                 continue;
             }
+            #[cfg(unix)]
             if dma_buf {
                 let Some(objects) = remade.take(image) else {
                     return Err(Error::NotImplemented(RuntimeGap::RebindTextures));

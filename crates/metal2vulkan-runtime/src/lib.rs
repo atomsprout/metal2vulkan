@@ -78,9 +78,9 @@ mod derived;
 mod descriptor_arena;
 mod detach;
 mod device;
-#[cfg(unix)]
 mod dirty_pages;
 mod dispatch_execute;
+#[cfg(unix)]
 mod dma_buf;
 mod draw_source;
 mod driver_defects;
@@ -133,6 +133,9 @@ mod host_bytes;
 mod host_memory;
 mod host_ram;
 #[cfg(unix)]
+mod host_residency;
+#[cfg(windows)]
+#[path = "host_residency_windows.rs"]
 mod host_residency;
 #[cfg(unix)]
 mod host_shared_pointers;

@@ -1731,6 +1731,7 @@ impl Pages {
     /// last holder lets go of them, then. Pages bound in a guest RAM's chunk (`host_ram.rs`) free
     /// no memory of their own, whatever the chunk's import: at once.
     fn after_free(&self, after: Box<dyn Send>) {
+        #[cfg(unix)]
         let placement = &self.memory.placement;
         #[cfg(unix)]
         if let Some(imports) = placement

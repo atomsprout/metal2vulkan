@@ -167,7 +167,6 @@ pub(crate) mod host_shadow;
 mod in_place_image;
 pub(super) mod kept_image;
 pub(super) mod requirements;
-#[cfg(unix)]
 mod rotation;
 mod shared;
 mod staging_copy;

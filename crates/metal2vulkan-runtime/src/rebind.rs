@@ -789,6 +789,9 @@ pub(super) enum ImportHold {
 impl ImportHold {
     /// Held weakly from now on.
     fn wait(&mut self) {
+        #[cfg(not(unix))]
+        match *self {}
+        #[cfg(unix)]
         match self {
             #[cfg(unix)]
             ImportHold::Held(held) => *self = ImportHold::Waiting(Arc::downgrade(held)),

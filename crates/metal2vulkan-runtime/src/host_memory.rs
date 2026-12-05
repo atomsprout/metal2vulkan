@@ -617,9 +617,96 @@ pub(super) fn host_page() -> Option<u64> {
 }
 
 /// The host's page size, where the runtime knows how to ask for it: not on this system.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub(super) fn host_page() -> Option<u64> {
     None
+}
+
+/// Windows host page size, distinct from allocation granularity.
+#[cfg(windows)]
+pub(super) fn host_page() -> Option<u64> {
+    let mut info = std::mem::MaybeUninit::uninit();
+    // SAFETY: the system fills the complete SYSTEM_INFO.
+    unsafe {
+        windows_sys::Win32::System::SystemInformation::GetSystemInfo(info.as_mut_ptr());
+        Some(u64::from(info.assume_init().dwPageSize))
+    }
+}
+
+/// Reject holes, guards and inaccessible pages before any driver import.
+#[cfg(windows)]
+fn windows_permitted(start: u64, end: u64, write: bool) -> bool {
+    use windows_sys::Win32::System::Memory::*;
+    if start >= end {
+        return false;
+    }
+    let mut at = start;
+    while at < end {
+        let mut info = std::mem::MaybeUninit::<MEMORY_BASIC_INFORMATION>::uninit();
+        // SAFETY: VirtualQuery only inspects the address; info is writable for its size.
+        let size = unsafe {
+            VirtualQuery(
+                at as *const _,
+                info.as_mut_ptr(),
+                std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
+        if size == 0 {
+            return false;
+        }
+        // SAFETY: a successful VirtualQuery initialized info.
+        let info = unsafe { info.assume_init() };
+        let protection = info.Protect;
+        let permitted = if write {
+            matches!(
+                protection & 0xff,
+                PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY
+            )
+        } else {
+            matches!(
+                protection & 0xff,
+                PAGE_READONLY
+                    | PAGE_READWRITE
+                    | PAGE_WRITECOPY
+                    | PAGE_EXECUTE_READ
+                    | PAGE_EXECUTE_READWRITE
+                    | PAGE_EXECUTE_WRITECOPY
+            )
+        };
+        if info.State != MEM_COMMIT || protection & PAGE_GUARD != 0 || !permitted {
+            return false;
+        }
+        let next = (info.BaseAddress as u64).saturating_add(info.RegionSize as u64);
+        if next <= at {
+            return false;
+        }
+        at = next;
+    }
+    true
+}
+
+#[cfg(windows)]
+pub(super) fn mapped_readable(start: u64, end: u64) -> bool {
+    windows_permitted(start, end, false)
+}
+
+#[cfg(windows)]
+pub(super) fn mapped_writable(start: u64, end: u64) -> bool {
+    windows_permitted(start, end, true)
+}
+
+/// Read-only pointer imports can poison NVIDIA's later imports: refuse before the driver.
+#[cfg(windows)]
+pub(super) fn refuse_unwritable(window: &ImportWindow, _counts: &Counters) -> Result<(), Error> {
+    let end = window
+        .start
+        .checked_add(window.size)
+        .ok_or_else(not_importable)?;
+    if mapped_writable(window.start, end) {
+        Ok(())
+    } else {
+        Err(not_importable())
+    }
 }
 
 /// The refusal of host memory this device cannot import exactly.
@@ -730,7 +817,7 @@ pub(super) fn mapped_readable(start: u64, end: u64) -> bool {
 }
 
 /// [`mapped_readable`] where the runtime does not ask the system for its mappings: `false`.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub(super) fn mapped_readable(_start: u64, _end: u64) -> bool {
     false
 }
@@ -799,7 +886,7 @@ pub(super) fn mapped_writable(start: u64, end: u64) -> bool {
 
 /// [`mapped_writable`] where the runtime does not ask the system for its mappings: `false` (and no
 /// copy is made here: the runtime reads no caller's page, [`mapped_readable`]).
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub(super) fn mapped_writable(_start: u64, _end: u64) -> bool {
     false
 }
@@ -980,7 +1067,7 @@ pub(super) fn queried_permitted(
 
 /// Refuse the window's pages unless the process can write them: no check off Linux (MoltenVK
 /// hands the range to Metal, which reads read-only pages).
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub(super) fn refuse_unwritable(_window: &ImportWindow, _counts: &Counters) -> Result<(), Error> {
     Ok(())
 }

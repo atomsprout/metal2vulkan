@@ -132,6 +132,7 @@ use super::device::lock;
 use super::dirty_pages::{hook, DirtyPages, DirtySource};
 use super::error::{internal, invalid, vulkan, Error, MemoryKind, Problem};
 use super::exit_guard;
+use super::host_memory::Source as DmaBufSource;
 use super::host_memory::{
     binds_in, host_page, import_refused, not_importable, ImportWindow, Importer, KeepAlive,
     RunResolver,
@@ -143,7 +144,6 @@ use super::memory::{ImportFailure, Mapped, MemoryClass, Placement};
 use super::program_objects::ProgramObject;
 use super::Device;
 use crate::device::WeakDevice;
-use crate::dma_buf::DmaBufSource;
 use crate::release;
 use ash::vk;
 use metal2vulkan::error::{Feature, RuntimeDriverDefect, Unsupported};
@@ -261,6 +261,7 @@ impl HostRam {
     /// lock of the runtime's held, and is kept with each import it made until that import is
     /// freed. A source that fails, or answers otherwise, leaves the chunk to its pointer. No Metal
     /// counterpart.
+    #[cfg(unix)]
     pub fn with_dma_buf(mut self, source: DmaBufSource) -> HostRam {
         self.dma_buf = Some(source);
         self
@@ -1858,22 +1859,27 @@ impl Device {
             }
             imported
         };
-        let Some(source) = ram.dma_buf.as_ref() else {
-            return by_pointer(span);
-        };
-        let as_dma_buf = |span: Range<u64>| {
-            // SAFETY: the caller's.
-            let (raw, placement) =
-                unsafe { self.ram_span_as_dma_buf(importer, span.clone(), source) }?;
-            self.shared().counts.host_ram_dma_buf_imported();
-            Ok(self.ram_chunk(ram, span, of, raw, placement))
-        };
-        match self.pointer_imports_tax_submissions() {
-            true => as_dma_buf(span.clone()).or_else(|_: Error| by_pointer(span)),
-            false => match by_pointer(span.clone()) {
-                Ok(chunk) => Ok(chunk),
-                Err(refused) => as_dma_buf(span).map_err(|_: Error| refused),
-            },
+        #[cfg(not(unix))]
+        return by_pointer(span);
+        #[cfg(unix)]
+        {
+            let Some(source) = ram.dma_buf.as_ref() else {
+                return by_pointer(span);
+            };
+            let as_dma_buf = |span: Range<u64>| {
+                // SAFETY: the caller's.
+                let (raw, placement) =
+                    unsafe { self.ram_span_as_dma_buf(importer, span.clone(), source) }?;
+                self.shared().counts.host_ram_dma_buf_imported();
+                Ok(self.ram_chunk(ram, span, of, raw, placement))
+            };
+            match self.pointer_imports_tax_submissions() {
+                true => as_dma_buf(span.clone()).or_else(|_: Error| by_pointer(span)),
+                false => match by_pointer(span.clone()) {
+                    Ok(chunk) => Ok(chunk),
+                    Err(refused) => as_dma_buf(span).map_err(|_: Error| refused),
+                },
+            }
         }
     }
 

@@ -2283,6 +2283,18 @@ unsafe fn import_pointer(
     types: &[u32],
     device_address: bool,
 ) -> Result<(vk::DeviceMemory, u32), ImportFailure> {
+    // Windows drivers can poison subsequent imports after a read-only view fails. Check the
+    // full allocation here too, covering RAM chunks and callers that vouched for writability.
+    #[cfg(windows)]
+    {
+        let start = pointer.as_ptr() as u64;
+        let writable = start
+            .checked_add(size)
+            .is_some_and(|end| super::host_memory::mapped_writable(start, end));
+        if !writable {
+            return Err(ImportFailure::NoMemoryType);
+        }
+    }
     let mut failure = ImportFailure::NoMemoryType;
     for &type_index in types {
         let mut import = vk::ImportMemoryHostPointerInfoEXT::default()

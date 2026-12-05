@@ -683,6 +683,7 @@ impl Device {
         pages: &Arc<crate::buffer::HostPages>,
         remade: &mut Remade,
     ) -> Result<Vec<ImageSwap>, Error> {
+        #[cfg(unix)]
         let dma_buf = pages.over_dma_buf();
         let (memory, base) = pages.memory();
         let type_index = pages.type_index();
@@ -699,6 +700,7 @@ impl Device {
             if swaps.iter().any(|swap| swap.is_of(&image)) {
                 continue;
             }
+            #[cfg(unix)]
             if dma_buf {
                 let Some(objects) = remade.take(&image) else {
                     return Err(Error::NotImplemented(RuntimeGap::RebindTextures));

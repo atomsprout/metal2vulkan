@@ -1002,7 +1002,24 @@ pub(crate) fn read_pages(pages: NonNull<u8>, into: &mut [u8]) -> bool {
 }
 
 /// [`read_pages`] where the system is not asked: nothing is copied.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub(crate) fn read_pages(_pages: NonNull<u8>, _into: &mut [u8]) -> bool {
     false
+}
+
+/// Read the current process safely; inaccessible or partial reads fail.
+#[cfg(windows)]
+pub(crate) fn read_pages(pages: NonNull<u8>, into: &mut [u8]) -> bool {
+    let mut read = 0;
+    // SAFETY: the destination is valid for its length; ReadProcessMemory validates the source.
+    let result = unsafe {
+        windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory(
+            windows_sys::Win32::System::Threading::GetCurrentProcess(),
+            pages.as_ptr().cast(),
+            into.as_mut_ptr().cast(),
+            into.len(),
+            &mut read,
+        )
+    };
+    result != 0 && read == into.len()
 }
