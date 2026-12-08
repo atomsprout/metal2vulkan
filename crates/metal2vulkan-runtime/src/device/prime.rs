@@ -70,9 +70,10 @@
 //! first call of each entry point, and every section whose count reaches a power of two,
 //! register the hook again for those (`exit_guard`).
 
+use super::creation_report::{self, vulkan};
 use crate::draw_source::SizedIndexBind;
 use crate::dynamic_state::{ColorWriteMasks, ExtendedDynamicState};
-use crate::error::{vulkan, Error};
+use crate::error::Error;
 use crate::exit_guard::Call;
 use crate::generated_commands::{
     Commands, ExecutionSetCreateInfo, ExecutionSetPipelineInfo, ExecutionSetToken,
@@ -574,7 +575,7 @@ impl Primer<'_> {
             self.loader_word
                 .restored(|| self.device.allocate_command_buffers(info))
         };
-        Ok(buffers.map_err(vulkan)?[0])
+        Ok(buffers.map_err(vulkan("vkAllocateCommandBuffers"))?[0])
     }
 
     /// Release `object` with the others, last first.
@@ -608,6 +609,7 @@ impl Primer<'_> {
     ///
     /// As [`prime`]'s; with `sparse_binding`, the queue family binds sparse memory.
     unsafe fn sparse(&mut self, queues: &[QueueSlot], sparse_binding: bool) -> Result<(), Error> {
+        creation_report::stage("priming sparse submission", "priming");
         if !sparse_binding {
             return Ok(());
         }
@@ -617,7 +619,7 @@ impl Primer<'_> {
         // and the queue is used under its lock.
         queues[0]
             .with(|queue| unsafe { device.queue_bind_sparse(queue, &info, vk::Fence::null()) })
-            .map_err(vulkan)?;
+            .map_err(vulkan("vkQueueBindSparse"))?;
         self.made(Call::QueueBindSparse);
         Ok(())
     }
@@ -640,20 +642,23 @@ impl Primer<'_> {
         timestamps: bool,
         host_reset: bool,
     ) -> Result<(), Error> {
+        creation_report::stage("priming submission", "priming");
         let device = self.device;
         let mut kind = vk::SemaphoreTypeCreateInfo::default()
             .semaphore_type(vk::SemaphoreType::TIMELINE)
             .initial_value(0);
         let info = vk::SemaphoreCreateInfo::default().push_next(&mut kind);
         // SAFETY: the caller's.
-        let signal = unsafe { device.create_semaphore(&info, None) }.map_err(vulkan)?;
+        let signal =
+            unsafe { device.create_semaphore(&info, None) }.map_err(vulkan("vkCreateSemaphore"))?;
         self.made(Call::CreateSemaphore);
         self.hold(signal);
         let pool_info = vk::CommandPoolCreateInfo::default()
             .flags(vk::CommandPoolCreateFlags::TRANSIENT)
             .queue_family_index(queue_family);
         // SAFETY: the caller's.
-        let pool = unsafe { device.create_command_pool(&pool_info, None) }.map_err(vulkan)?;
+        let pool = unsafe { device.create_command_pool(&pool_info, None) }
+            .map_err(vulkan("vkCreateCommandPool"))?;
         self.made(Call::CreateCommandPool);
         self.hold(pool);
         let allocate = vk::CommandBufferAllocateInfo::default()
@@ -668,7 +673,8 @@ impl Primer<'_> {
                 .query_type(vk::QueryType::TIMESTAMP)
                 .query_count(2);
             // SAFETY: the caller's.
-            let queries = unsafe { device.create_query_pool(&info, None) }.map_err(vulkan)?;
+            let queries = unsafe { device.create_query_pool(&info, None) }
+                .map_err(vulkan("vkCreateQueryPool"))?;
             self.hold(queries);
             if host_reset {
                 // SAFETY: the device enables `hostQueryReset` (the caller's); nothing uses the
@@ -686,7 +692,7 @@ impl Primer<'_> {
         unsafe {
             device
                 .begin_command_buffer(buffer, &begin)
-                .map_err(vulkan)?;
+                .map_err(vulkan("vkBeginCommandBuffer"))?;
             self.made(Call::BeginCommandBuffer);
             if let Some(queries) = queries {
                 device.cmd_reset_query_pool(buffer, queries, 0, 2);
@@ -704,7 +710,9 @@ impl Primer<'_> {
                 );
                 self.made(Call::CmdWriteTimestamp);
             }
-            device.end_command_buffer(buffer).map_err(vulkan)?;
+            device
+                .end_command_buffer(buffer)
+                .map_err(vulkan("vkEndCommandBuffer"))?;
             self.made(Call::EndCommandBuffer);
         }
         let waits: Vec<vk::Semaphore> = queues.iter().map(|queue| queue.timeline).collect();
@@ -724,7 +732,7 @@ impl Primer<'_> {
             .push_next(&mut timeline);
         // SAFETY: the caller's.
         let fence = unsafe { device.create_fence(&vk::FenceCreateInfo::default(), None) }
-            .map_err(vulkan)?;
+            .map_err(vulkan("vkCreateFence"))?;
         self.made(Call::CreateFence);
         self.hold(fence);
         // SAFETY: the command buffer is executable; every wait is for a value the timeline holds
@@ -732,7 +740,7 @@ impl Primer<'_> {
         // lock.
         queues[0]
             .with(|queue| unsafe { device.queue_submit(queue, &[submit], fence) })
-            .map_err(vulkan)?;
+            .map_err(vulkan("vkQueueSubmit"))?;
         self.made(Call::QueueSubmit);
         let start = Instant::now();
         let semaphores = [signal];
@@ -745,7 +753,7 @@ impl Primer<'_> {
             match unsafe { device.wait_semaphores(&info, WAIT_SLICE.as_nanos() as u64) } {
                 Ok(()) => break,
                 Err(vk::Result::TIMEOUT) if start.elapsed() < LIMIT => {}
-                Err(error) => return Err(vulkan(error)),
+                Err(error) => return Err(vulkan("vkWaitSemaphores")(error)),
             }
         }
         self.made(Call::WaitSemaphores);
@@ -755,11 +763,12 @@ impl Primer<'_> {
             .semaphore(signal)
             .value(2);
         // SAFETY: the semaphore is live, its one submitted signal landed, and 2 is above it.
-        unsafe { device.signal_semaphore(&raised) }.map_err(vulkan)?;
+        unsafe { device.signal_semaphore(&raised) }.map_err(vulkan("vkSignalSemaphore"))?;
         self.made(Call::SignalSemaphore);
         for queue in queues {
             // SAFETY: the timeline is live.
-            unsafe { device.get_semaphore_counter_value(queue.timeline) }.map_err(vulkan)?;
+            unsafe { device.get_semaphore_counter_value(queue.timeline) }
+                .map_err(vulkan("vkGetSemaphoreCounterValue"))?;
         }
         self.made(Call::GetSemaphoreCounterValue);
         let fences = [fence];
@@ -768,19 +777,19 @@ impl Primer<'_> {
             match unsafe { device.wait_for_fences(&fences, true, WAIT_SLICE.as_nanos() as u64) } {
                 Ok(()) => break,
                 Err(vk::Result::TIMEOUT) if start.elapsed() < LIMIT => {}
-                Err(error) => return Err(vulkan(error)),
+                Err(error) => return Err(vulkan("vkWaitForFences")(error)),
             }
         }
         self.made(Call::WaitForFences);
         // SAFETY: the fence is signaled and its submission completed.
-        unsafe { device.reset_fences(&fences) }.map_err(vulkan)?;
+        unsafe { device.reset_fences(&fences) }.map_err(vulkan("vkResetFences"))?;
         self.made(Call::ResetFences);
         // A completion turn's drain of the queues after a failed wait
         // (`Device::drain_queues`).
         // SAFETY: the queue is used under its lock; its one submission completed.
         queues[0]
             .with(|queue| unsafe { device.queue_wait_idle(queue) })
-            .map_err(vulkan)?;
+            .map_err(vulkan("vkQueueWaitIdle"))?;
         self.made(Call::QueueWaitIdle);
         if let Some(queries) = queries {
             let mut results = [[0u64; 2]; 2];
@@ -796,7 +805,7 @@ impl Primer<'_> {
             };
             match read {
                 Ok(()) | Err(vk::Result::NOT_READY) => {}
-                Err(error) => return Err(vulkan(error)),
+                Err(error) => return Err(vulkan("vkGetQueryPoolResults")(error)),
             }
             self.made(Call::GetQueryPoolResults);
         }
@@ -829,6 +838,7 @@ impl Primer<'_> {
     ///
     /// As [`prime`]'s, `commands` the device's.
     unsafe fn generated(&mut self, commands: &Commands) -> Result<(), Error> {
+        creation_report::stage("priming generated commands", "priming");
         let device = self.device;
         // SAFETY: the caller's, for every call below; each object is this priming's, and each
         // create info and what it points at live for its call.
@@ -836,11 +846,11 @@ impl Primer<'_> {
             let module_info = vk::ShaderModuleCreateInfo::default().code(&SHADER);
             let module = device
                 .create_shader_module(&module_info, None)
-                .map_err(vulkan)?;
+                .map_err(vulkan("vkCreateShaderModule"))?;
             self.hold(module);
             let layout = device
                 .create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default(), None)
-                .map_err(vulkan)?;
+                .map_err(vulkan("vkCreatePipelineLayout"))?;
             self.hold(layout);
             let mut flags =
                 vk::PipelineCreateFlags2CreateInfoKHR::default().flags(INDIRECT_BINDABLE);
@@ -856,12 +866,12 @@ impl Primer<'_> {
                 .push_next(&mut flags);
             let pipeline = device
                 .create_compute_pipelines(vk::PipelineCache::null(), &[info], None)
-                .map_err(|(_, error)| vulkan(error))?[0];
+                .map_err(|(_, error)| vulkan("vkCreateComputePipelines")(error))?[0];
             self.hold(pipeline);
             let pipelines = ExecutionSetPipelineInfo::new(pipeline, 1);
             let set = commands
                 .create_execution_set(&ExecutionSetCreateInfo::new(&pipelines))
-                .map_err(vulkan)?;
+                .map_err(vulkan("vkCreateIndirectExecutionSetEXT"))?;
             self.hold_generated(*commands, Generated::ExecutionSet(set));
             let set_token = ExecutionSetToken {
                 kind: EXECUTION_SET_PIPELINES,
@@ -878,7 +888,7 @@ impl Primer<'_> {
             let layout_info = LayoutCreateInfo::new(16, layout, &tokens);
             let commands_layout = commands
                 .create_commands_layout(&layout_info)
-                .map_err(vulkan)?;
+                .map_err(vulkan("vkCreateIndirectCommandsLayoutEXT"))?;
             self.hold_generated(*commands, Generated::CommandsLayout(commands_layout));
         }
         Ok(())
@@ -895,12 +905,13 @@ impl Primer<'_> {
         &mut self,
         info: Option<vk::SamplerYcbcrConversionCreateInfo<'static>>,
     ) -> Result<(), Error> {
+        creation_report::stage("priming YCbCr conversion", "priming");
         let Some(info) = info else {
             return Ok(());
         };
         // SAFETY: the caller's.
-        let conversion =
-            unsafe { self.device.create_sampler_ycbcr_conversion(&info, None) }.map_err(vulkan)?;
+        let conversion = unsafe { self.device.create_sampler_ycbcr_conversion(&info, None) }
+            .map_err(vulkan("vkCreateSamplerYcbcrConversion"))?;
         self.hold(conversion);
         Ok(())
     }
@@ -913,19 +924,22 @@ impl Primer<'_> {
     ///
     /// As [`prime`]'s.
     unsafe fn objects(&mut self, queue_family: u32, device_addresses: bool) -> Result<(), Error> {
+        creation_report::stage("priming objects and compute pipeline", "priming");
         let device = self.device;
         // SAFETY: the caller's, for every call below; each object is this priming's.
         unsafe {
             let sampler = device
                 .create_sampler(&vk::SamplerCreateInfo::default(), None)
-                .map_err(vulkan)?;
+                .map_err(vulkan("vkCreateSampler"))?;
             self.made(Call::CreateSampler);
             self.hold(sampler);
 
             let info = vk::QueryPoolCreateInfo::default()
                 .query_type(vk::QueryType::OCCLUSION)
                 .query_count(1);
-            let queries = device.create_query_pool(&info, None).map_err(vulkan)?;
+            let queries = device
+                .create_query_pool(&info, None)
+                .map_err(vulkan("vkCreateQueryPool"))?;
             self.made(Call::CreateQueryPool);
             self.hold(queries);
 
@@ -945,7 +959,9 @@ impl Primer<'_> {
             let info = self
                 .sharing
                 .buffer(vk::BufferCreateInfo::default().size(256).usage(usage));
-            let buffer = device.create_buffer(&info, None).map_err(vulkan)?;
+            let buffer = device
+                .create_buffer(&info, None)
+                .map_err(vulkan("vkCreateBuffer"))?;
             self.made(Call::CreateBuffer);
             let requirements = device.get_buffer_memory_requirements(buffer);
             self.made(Call::GetBufferMemoryRequirements);
@@ -961,12 +977,12 @@ impl Primer<'_> {
             self.hold(buffer);
             device
                 .bind_buffer_memory(buffer, memory, 0)
-                .map_err(vulkan)?;
+                .map_err(vulkan("vkBindBufferMemory"))?;
             self.made(Call::BindBufferMemory);
             // Unmapped as the memory is freed.
             device
                 .map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())
-                .map_err(vulkan)?;
+                .map_err(vulkan("vkMapMemory"))?;
             self.made(Call::MapMemory);
             if device_addresses {
                 let info = vk::BufferDeviceAddressInfo::default().buffer(buffer);
@@ -977,7 +993,9 @@ impl Primer<'_> {
                 .buffer(buffer)
                 .format(vk::Format::R32_UINT)
                 .range(vk::WHOLE_SIZE);
-            let view = device.create_buffer_view(&info, None).map_err(vulkan)?;
+            let view = device
+                .create_buffer_view(&info, None)
+                .map_err(vulkan("vkCreateBufferView"))?;
             self.made(Call::CreateBufferView);
             self.hold(view);
 
@@ -1004,7 +1022,9 @@ impl Primer<'_> {
                 )
                 .initial_layout(vk::ImageLayout::UNDEFINED);
             let info = self.sharing.image(info);
-            let image = device.create_image(&info, None).map_err(vulkan)?;
+            let image = device
+                .create_image(&info, None)
+                .map_err(vulkan("vkCreateImage"))?;
             self.made(Call::CreateImage);
             let requirements = device.get_image_memory_requirements(image);
             self.made(Call::GetImageMemoryRequirements);
@@ -1021,7 +1041,9 @@ impl Primer<'_> {
                 }
             };
             self.hold(image);
-            device.bind_image_memory(image, memory, 0).map_err(vulkan)?;
+            device
+                .bind_image_memory(image, memory, 0)
+                .map_err(vulkan("vkBindImageMemory"))?;
             self.made(Call::BindImageMemory);
             let info = vk::ImageViewCreateInfo::default()
                 .image(image)
@@ -1034,7 +1056,9 @@ impl Primer<'_> {
                     base_array_layer: 0,
                     layer_count: 1,
                 });
-            let view = device.create_image_view(&info, None).map_err(vulkan)?;
+            let view = device
+                .create_image_view(&info, None)
+                .map_err(vulkan("vkCreateImageView"))?;
             self.made(Call::CreateImageView);
             self.hold(view);
             // A depth image of `D16_UNORM`, which every device can draw to and clear, for a
@@ -1057,7 +1081,9 @@ impl Primer<'_> {
                 )
                 .initial_layout(vk::ImageLayout::UNDEFINED);
             let info = self.sharing.image(info);
-            let depth = device.create_image(&info, None).map_err(vulkan)?;
+            let depth = device
+                .create_image(&info, None)
+                .map_err(vulkan("vkCreateImage"))?;
             let requirements = device.get_image_memory_requirements(depth);
             let memory = match self.allocate(requirements, vk::MemoryPropertyFlags::empty(), false)
             {
@@ -1068,7 +1094,9 @@ impl Primer<'_> {
                 }
             };
             self.hold(depth);
-            device.bind_image_memory(depth, memory, 0).map_err(vulkan)?;
+            device
+                .bind_image_memory(depth, memory, 0)
+                .map_err(vulkan("vkBindImageMemory"))?;
             let attachments = [vk::AttachmentDescription::default()
                 .format(format)
                 .samples(vk::SampleCountFlags::TYPE_1)
@@ -1088,7 +1116,9 @@ impl Primer<'_> {
             let info = vk::RenderPassCreateInfo::default()
                 .attachments(&attachments)
                 .subpasses(&subpasses);
-            let render_pass = device.create_render_pass(&info, None).map_err(vulkan)?;
+            let render_pass = device
+                .create_render_pass(&info, None)
+                .map_err(vulkan("vkCreateRenderPass"))?;
             self.made(Call::CreateRenderPass);
             self.hold(render_pass);
             // The same in `vkCreateRenderPass2`'s form, a render encoder's pass's
@@ -1112,7 +1142,9 @@ impl Primer<'_> {
             let info = vk::RenderPassCreateInfo2::default()
                 .attachments(&attachments)
                 .subpasses(&subpasses);
-            let render_pass2 = device.create_render_pass2(&info, None).map_err(vulkan)?;
+            let render_pass2 = device
+                .create_render_pass2(&info, None)
+                .map_err(vulkan("vkCreateRenderPass2"))?;
             self.made(Call::CreateRenderPass2);
             self.hold(render_pass2);
             let views = [view];
@@ -1122,7 +1154,9 @@ impl Primer<'_> {
                 .width(1)
                 .height(1)
                 .layers(1);
-            let framebuffer = device.create_framebuffer(&info, None).map_err(vulkan)?;
+            let framebuffer = device
+                .create_framebuffer(&info, None)
+                .map_err(vulkan("vkCreateFramebuffer"))?;
             self.made(Call::CreateFramebuffer);
             self.hold(framebuffer);
 
@@ -1139,7 +1173,7 @@ impl Primer<'_> {
             self.made(Call::GetDescriptorSetLayoutSupport);
             let set_layout = device
                 .create_descriptor_set_layout(&info, None)
-                .map_err(vulkan)?;
+                .map_err(vulkan("vkCreateDescriptorSetLayout"))?;
             self.made(Call::CreateDescriptorSetLayout);
             self.hold(set_layout);
             let set_layouts = [set_layout];
@@ -1151,7 +1185,9 @@ impl Primer<'_> {
             let info = vk::PipelineLayoutCreateInfo::default()
                 .set_layouts(&set_layouts)
                 .push_constant_ranges(&push);
-            let layout = device.create_pipeline_layout(&info, None).map_err(vulkan)?;
+            let layout = device
+                .create_pipeline_layout(&info, None)
+                .map_err(vulkan("vkCreatePipelineLayout"))?;
             self.made(Call::CreatePipelineLayout);
             self.hold(layout);
             let sizes = [vk::DescriptorPoolSize {
@@ -1161,7 +1197,9 @@ impl Primer<'_> {
             let info = vk::DescriptorPoolCreateInfo::default()
                 .max_sets(1)
                 .pool_sizes(&sizes);
-            let pool = device.create_descriptor_pool(&info, None).map_err(vulkan)?;
+            let pool = device
+                .create_descriptor_pool(&info, None)
+                .map_err(vulkan("vkCreateDescriptorPool"))?;
             self.made(Call::CreateDescriptorPool);
             self.hold(pool);
             self.hold_reset(pool);
@@ -1169,7 +1207,9 @@ impl Primer<'_> {
             let info = vk::DescriptorSetAllocateInfo::default()
                 .descriptor_pool(pool)
                 .set_layouts(&set_layouts);
-            let set = device.allocate_descriptor_sets(&info).map_err(vulkan)?[0];
+            let set = device
+                .allocate_descriptor_sets(&info)
+                .map_err(vulkan("vkAllocateDescriptorSets"))?[0];
             self.made(Call::AllocateDescriptorSets);
             let buffers = [vk::DescriptorBufferInfo {
                 buffer,
@@ -1184,12 +1224,14 @@ impl Primer<'_> {
             device.update_descriptor_sets(&writes, &[]);
             self.made(Call::UpdateDescriptorSets);
             let info = vk::ShaderModuleCreateInfo::default().code(&SHADER);
-            let module = device.create_shader_module(&info, None).map_err(vulkan)?;
+            let module = device
+                .create_shader_module(&info, None)
+                .map_err(vulkan("vkCreateShaderModule"))?;
             self.made(Call::CreateShaderModule);
             self.hold(module);
             let cache = device
                 .create_pipeline_cache(&vk::PipelineCacheCreateInfo::default(), None)
-                .map_err(vulkan)?;
+                .map_err(vulkan("vkCreatePipelineCache"))?;
             self.made(Call::CreatePipelineCache);
             self.hold(cache);
             let specialization = specialization();
@@ -1203,10 +1245,12 @@ impl Primer<'_> {
                 .layout(layout)];
             let pipeline = device
                 .create_compute_pipelines(cache, &info, None)
-                .map_err(|(_, error)| vulkan(error))?[0];
+                .map_err(|(_, error)| vulkan("vkCreateComputePipelines")(error))?[0];
             self.made(Call::CreateComputePipelines);
             self.hold(pipeline);
-            device.get_pipeline_cache_data(cache).map_err(vulkan)?;
+            device
+                .get_pipeline_cache_data(cache)
+                .map_err(vulkan("vkGetPipelineCacheData"))?;
             self.made(Call::GetPipelineCacheData);
 
             // A host step's recording, in a command buffer never submitted, which its pool
@@ -1214,7 +1258,9 @@ impl Primer<'_> {
             let info = vk::CommandPoolCreateInfo::default()
                 .flags(vk::CommandPoolCreateFlags::TRANSIENT)
                 .queue_family_index(queue_family);
-            let commands = device.create_command_pool(&info, None).map_err(vulkan)?;
+            let commands = device
+                .create_command_pool(&info, None)
+                .map_err(vulkan("vkCreateCommandPool"))?;
             self.hold(commands);
             let allocate = vk::CommandBufferAllocateInfo::default()
                 .command_pool(commands)
@@ -1225,7 +1271,7 @@ impl Primer<'_> {
                 .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
             device
                 .begin_command_buffer(recorded, &begin)
-                .map_err(vulkan)?;
+                .map_err(vulkan("vkBeginCommandBuffer"))?;
             device.cmd_bind_pipeline(recorded, vk::PipelineBindPoint::COMPUTE, pipeline);
             self.made(Call::CmdBindPipeline);
             // Where the device has the push command, the set's write pushed with a layout whose
@@ -1237,11 +1283,13 @@ impl Primer<'_> {
                     .bindings(&bindings);
                 let pushed_set = device
                     .create_descriptor_set_layout(&info, None)
-                    .map_err(vulkan)?;
+                    .map_err(vulkan("vkCreateDescriptorSetLayout"))?;
                 self.hold(pushed_set);
                 let pushed_sets = [pushed_set];
                 let info = vk::PipelineLayoutCreateInfo::default().set_layouts(&pushed_sets);
-                let pushed = device.create_pipeline_layout(&info, None).map_err(vulkan)?;
+                let pushed = device
+                    .create_pipeline_layout(&info, None)
+                    .map_err(vulkan("vkCreatePipelineLayout"))?;
                 self.hold(pushed);
                 push(
                     recorded,
@@ -1392,7 +1440,9 @@ impl Primer<'_> {
                 buffer,
                 queries,
             })?;
-            device.end_command_buffer(recorded).map_err(vulkan)?;
+            device
+                .end_command_buffer(recorded)
+                .map_err(vulkan("vkEndCommandBuffer"))?;
         }
         Ok(())
     }
@@ -1407,6 +1457,7 @@ impl Primer<'_> {
     /// As [`prime`]'s; `step.recorded` is recording outside a render pass, and the objects are
     /// this priming's.
     unsafe fn render_step(&mut self, step: RenderStep) -> Result<(), Error> {
+        creation_report::stage("priming graphics pipeline", "priming");
         let device = self.device;
         let RenderStep {
             recorded,
@@ -1421,7 +1472,9 @@ impl Primer<'_> {
         // SAFETY: the caller's, for every call below.
         unsafe {
             let info = vk::ShaderModuleCreateInfo::default().code(&VERTEX_SHADER);
-            let module = device.create_shader_module(&info, None).map_err(vulkan)?;
+            let module = device
+                .create_shader_module(&info, None)
+                .map_err(vulkan("vkCreateShaderModule"))?;
             self.hold(module);
             let specialization = specialization();
             let stages = [vk::PipelineShaderStageCreateInfo::default()
@@ -1448,7 +1501,7 @@ impl Primer<'_> {
                 .subpass(0)];
             let pipeline = device
                 .create_graphics_pipelines(cache, &info, None)
-                .map_err(|(_, error)| vulkan(error))?[0];
+                .map_err(|(_, error)| vulkan("vkCreateGraphicsPipelines")(error))?[0];
             self.made(Call::CreateGraphicsPipelines);
             self.hold(pipeline);
             // Its debug name, where the instance reports messages, as a making names its pipeline
@@ -1475,7 +1528,9 @@ impl Primer<'_> {
                         | vk::CommandBufferUsageFlags::RENDER_PASS_CONTINUE,
                 )
                 .inheritance_info(&inheritance);
-            device.begin_command_buffer(draws, &begin).map_err(vulkan)?;
+            device
+                .begin_command_buffer(draws, &begin)
+                .map_err(vulkan("vkBeginCommandBuffer"))?;
             // The states a draw records, each set before the pipeline is bound: one that
             // rasterizes nothing keeps them all static, and a state set before a bind may be
             // static in the pipeline bound.
@@ -1595,7 +1650,9 @@ impl Primer<'_> {
             self.made(Call::CmdDrawIndexedIndirect);
             device.cmd_end_query(draws, queries, 0);
             self.made(Call::CmdEndQuery);
-            device.end_command_buffer(draws).map_err(vulkan)?;
+            device
+                .end_command_buffer(draws)
+                .map_err(vulkan("vkEndCommandBuffer"))?;
 
             let begin = vk::RenderPassBeginInfo::default()
                 .render_pass(render_pass)
@@ -1636,7 +1693,11 @@ impl Primer<'_> {
                     && kind.property_flags.contains(properties)
             })
             .map(|(index, _)| index)
-            .ok_or_else(|| vulkan(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY))?;
+            .ok_or_else(|| {
+                vulkan("priming memory type selection (no Vulkan call)")(
+                    vk::Result::ERROR_OUT_OF_DEVICE_MEMORY,
+                )
+            })?;
         let mut flags =
             vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
         let mut info = vk::MemoryAllocateInfo::default()
@@ -1646,7 +1707,8 @@ impl Primer<'_> {
             info = info.push_next(&mut flags);
         }
         // SAFETY: the caller's; the type is one the requirements allow.
-        let memory = unsafe { self.device.allocate_memory(&info, None) }.map_err(vulkan)?;
+        let memory = unsafe { self.device.allocate_memory(&info, None) }
+            .map_err(vulkan("vkAllocateMemory"))?;
         self.made(Call::AllocateMemory);
         self.hold(memory);
         Ok(memory)

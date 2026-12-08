@@ -84,7 +84,7 @@ path = "examples/draw_costs.rs"
 metal2vulkan = { version = "0.2.0", path = "../metal2vulkan", features = ["ash"] }
 # `ash/loaded` opens the Vulkan loader with `dlopen` when a device is created; nothing is linked at
 # build time.
-ash = { workspace = true, features = ["std", "loaded"] }
+ash = { workspace = true, features = ["std", "loaded", "debug"] }
 # The shader cache's entry names and the binary archive's keys.
 sha2.workspace = true
 

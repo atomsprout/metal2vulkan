@@ -29,13 +29,14 @@
 //! directory (`HOME`, and `XDG_CACHE_HOME` off macOS) and, on macOS, where the Vulkan SDK is
 //! (`VULKAN_SDK`), one of the places the default loader is looked for (`default_loaders`).
 
+use super::creation_report::{self, vulkan as creation_vulkan};
 use super::instance_requirements::instance_requirements_met;
 use super::keeper::keep_drivers_loaded;
 use super::properties::{DeviceKind, PhysicalDeviceIdentity};
 use super::{device_error, lock, Device, InstanceShared, Parts, WeakDevice};
 use crate::degradation::{Degradation, DegradeNotice};
 use crate::enables::{host_image_copy_names, listed_reported, listed_structures, Enables};
-use crate::error::{vulkan, Error, InstanceApiVersion, LoaderNotFound};
+use crate::error::{Error, InstanceApiVersion, LoaderNotFound};
 use crate::exit_guard;
 use crate::gpu_time;
 use crate::image_barrier::MemoryReads;
@@ -648,8 +649,8 @@ pub(super) fn lists_portability(entry: &ash::Entry) -> Result<bool, Error> {
 /// Whether the loader lists the instance extension `name`.
 fn lists_instance_extension(entry: &ash::Entry, name: &CStr) -> Result<bool, Error> {
     // SAFETY: a global command of a loaded entry.
-    let available =
-        unsafe { entry.enumerate_instance_extension_properties(None) }.map_err(vulkan)?;
+    let available = unsafe { entry.enumerate_instance_extension_properties(None) }
+        .map_err(creation_vulkan("vkEnumerateInstanceExtensionProperties"))?;
     Ok(available
         .iter()
         .any(|extension| extension.extension_name_as_c_str() == Ok(name)))
@@ -741,7 +742,9 @@ pub(super) unsafe fn new_instance(
 
 /// The instance of `options`.
 fn create_instance(options: &DeviceOptions) -> Result<Arc<InstanceShared>, Error> {
+    creation_report::stage("loader", "ash::Entry::load_from");
     let entry = open_loader(options.loader.as_deref())?;
+    creation_report::stage("instance setup", "instance requirements");
     let portability = lists_portability(&entry)?;
     let mut extensions: Vec<&CStr> = Vec::new();
     if portability {
@@ -777,7 +780,8 @@ fn create_instance(options: &DeviceOptions) -> Result<Arc<InstanceShared>, Error
     let extension_names: Vec<*const c_char> = extensions.iter().map(|n| n.as_ptr()).collect();
     let api_version = instance_version(options.instance_api_version, || {
         // SAFETY: a global command of a loaded entry.
-        let version = unsafe { entry.try_enumerate_instance_version() }.map_err(vulkan)?;
+        let version = unsafe { entry.try_enumerate_instance_version() }
+            .map_err(creation_vulkan("vkEnumerateInstanceVersion"))?;
         // A loader without `vkEnumerateInstanceVersion` is a Vulkan 1.0 loader.
         Ok(version.map_or(ApiVersion { major: 1, minor: 0 }, ApiVersion::from_packed))
     })?;
@@ -826,17 +830,21 @@ fn create_instance(options: &DeviceOptions) -> Result<Arc<InstanceShared>, Error
     // twice. What was left out is announced as each device is made ([`layers_dropped`]).
     let mut layers: &[CString] = &options.layers;
     let mut dropped: Vec<CString> = Vec::new();
+    creation_report::stage("instance", "vkCreateInstance");
     let raw = loop {
         // SAFETY: `info` and everything it points at live for the call.
         match unsafe { new_instance(&entry, &info) } {
             Ok(raw) => break raw,
-            Err(vk::Result::ERROR_INCOMPATIBLE_DRIVER) => return Err(Error::NoDevice),
+            Err(vk::Result::ERROR_INCOMPATIBLE_DRIVER) => {
+                let _ = creation_vulkan("vkCreateInstance")(vk::Result::ERROR_INCOMPATIBLE_DRIVER);
+                return Err(Error::NoDevice);
+            }
             Err(error) if drops_layers(error, layers) => {
                 dropped = options.layers.clone();
                 layers = &[];
                 info = info.enabled_layer_names(&[]);
             }
-            Err(error) => return Err(vulkan(error)),
+            Err(error) => return Err(creation_vulkan("vkCreateInstance")(error)),
         }
     };
     let messenger = match (sink, messenger_info.as_mut()) {
@@ -852,7 +860,7 @@ fn create_instance(options: &DeviceOptions) -> Result<Arc<InstanceShared>, Error
                 Err(error) => {
                     // SAFETY: nothing was made from the instance.
                     unsafe { release::instance(&raw) };
-                    return Err(vulkan(error));
+                    return Err(creation_vulkan("vkCreateDebugUtilsMessengerEXT")(error));
                 }
             }
         }
@@ -868,7 +876,7 @@ fn create_instance(options: &DeviceOptions) -> Result<Arc<InstanceShared>, Error
                 }
                 // SAFETY: nothing else was made from the instance.
                 unsafe { release::instance(&raw) };
-                return Err(vulkan(error));
+                return Err(creation_vulkan("vkCreateDebugUtilsMessengerEXT")(error));
             }
         }
     } else {
@@ -924,7 +932,9 @@ fn ranked(
     options: &DeviceOptions,
 ) -> Result<Vec<vk::PhysicalDevice>, Error> {
     // SAFETY: the instance is live.
-    let physical = unsafe { instance.raw.enumerate_physical_devices() }.map_err(vulkan)?;
+    creation_report::stage("physical device enumeration", "vkEnumeratePhysicalDevices");
+    let physical = unsafe { instance.raw.enumerate_physical_devices() }
+        .map_err(creation_vulkan("vkEnumeratePhysicalDevices"))?;
     let mut ranked: Vec<(u8, vk::PhysicalDevice)> = physical
         .into_iter()
         .filter_map(|physical| {
@@ -1603,10 +1613,13 @@ fn create_on(
     options: &DeviceOptions,
     cache: &CacheSetup,
 ) -> Result<Device, Error> {
+    creation_report::stage("physical device queries", "DeviceDescription::query");
+    // SAFETY: `physical` was enumerated from this Vulkan 1.2 instance.
+    unsafe { creation_report::physical(&instance.raw, physical) };
     // SAFETY: `physical` was enumerated from the instance, created at `api_version`.
     let mut description =
         unsafe { DeviceDescription::query(&instance.raw, physical, instance.api_version) }
-            .map_err(device_error)?;
+            .map_err(creation_report::query_error)?;
     withhold_attachments(&mut description, &options.withheld_attachment_formats);
     // SAFETY: as above.
     unsafe { timeline_conformant(&instance.raw, physical) }?;
@@ -1627,12 +1640,13 @@ fn create_on(
     if !generated_commands {
         enabled.generated_commands = None;
     }
+    creation_report::stage("compile device", "Device::new");
     let compile =
         metal2vulkan::device::Device::new(enabled.clone(), options.policy).map_err(device_error)?;
     // SAFETY: as above.
     let listed: BTreeSet<CString> =
         unsafe { instance.raw.enumerate_device_extension_properties(physical) }
-            .map_err(vulkan)?
+            .map_err(creation_vulkan("vkEnumerateDeviceExtensionProperties"))?
             .iter()
             .filter_map(|extension| extension.extension_name_as_c_str().ok())
             .map(CStr::to_owned)
@@ -1669,6 +1683,7 @@ fn create_on(
         .chain(semaphore_fd.map(CStr::to_owned))
         .chain(dma_buf_images.into_iter().flatten().map(CStr::to_owned))
         .collect();
+    creation_report::stage("device enables and feature queries", "Enables::of");
     let mut enables = Enables::of(&set, api, &listed, &extra)?;
     // The features of the caller's extensions whose structures the runtime knows, as the device
     // has them: one it lacks refuses the device.
@@ -1827,17 +1842,20 @@ fn create_on(
         })
         .collect();
     // At the user-initiated class: MoltenVK compiles its command shaders as it makes the device.
-    let raw = enables
-        .with_create_info(&queues, |info| {
-            let asked = super::compiles::Sent::new(info);
-            let instance = &instance.raw;
-            super::compiles::at_user_initiated(move || {
-                // SAFETY: the create info and its chain live for the call, and the asking thread
-                // waits for it; `physical` is the instance's.
-                unsafe { instance.create_device(physical, asked.into_inner(), None) }
-            })
+    creation_report::stage("logical device", "vkCreateDevice");
+    let raw = enables.with_create_info(&queues, |info| {
+        let asked = super::compiles::Sent::new(info);
+        let instance = &instance.raw;
+        super::compiles::at_user_initiated(move || {
+            // SAFETY: the create info and its chain live for the call, and the asking thread
+            // waits for it; `physical` is the instance's.
+            unsafe { instance.create_device(physical, asked.into_inner(), None) }
         })
-        .map_err(vulkan)?;
+    });
+    if raw.is_err() {
+        creation_report::enables(enables.creation_diagnostic());
+    }
+    let raw = raw.map_err(creation_vulkan("vkCreateDevice"))?;
     // SAFETY: the device was just created: its word is the loader's.
     let loader_word = unsafe { DeviceWord::of_device(raw.handle()) };
     let primary = families.get(queue_family as usize);
@@ -2114,23 +2132,36 @@ impl Device {
     /// it loaded for the life of the process: one bare instance, with no layers and no
     /// messenger, is never destroyed. The loader would otherwise unload the drivers with the
     /// last device and load them again for the next, which some drivers cannot do indefinitely.
+    /// A failed call reports its initialization stage, Vulkan failure and available GPU/driver
+    /// identity on stderr. A successful call, including a fallback to another device, emits no
+    /// creation report. Failure of `vkCreateDevice` also reports its extensions and true features.
     pub fn system_default_with(options: &DeviceOptions) -> Result<Device, Error> {
-        let cache = CacheSetup::of(&options.shader_cache, "system_default_with")?;
-        let mut made = lock(&MADE);
-        let (at, instance) = group(&mut made, options)?;
-        let mut refusal = None;
-        for physical in ranked(&instance, options)? {
-            match device_of(&mut made[at], &instance, physical, options, &cache) {
-                Ok(device) => {
-                    keep_drivers_loaded(&instance.entry);
-                    return Ok(device);
-                }
-                Err(error) => {
-                    refusal.get_or_insert(error);
+        creation_report::run(|| {
+            creation_report::stage("shader cache setup", "CacheSetup::of");
+            let cache = CacheSetup::of(&options.shader_cache, "system_default_with")?;
+            let mut made = lock(&MADE);
+            let (at, instance) = group(&mut made, options)?;
+            let mut refusal = None;
+            let mut first_context = None;
+            for physical in ranked(&instance, options)? {
+                match device_of(&mut made[at], &instance, physical, options, &cache) {
+                    Ok(device) => {
+                        keep_drivers_loaded(&instance.entry);
+                        return Ok(device);
+                    }
+                    Err(error) => {
+                        if refusal.is_none() {
+                            first_context = creation_report::snapshot();
+                            refusal = Some(error);
+                        }
+                    }
                 }
             }
-        }
-        Err(refusal.unwrap_or(Error::NoDevice))
+            if refusal.is_some() {
+                creation_report::restore(first_context);
+            }
+            Err(refusal.unwrap_or(Error::NoDevice))
+        })
     }
 
     /// The identity of the physical device [`Device::system_default_with`] makes its device of

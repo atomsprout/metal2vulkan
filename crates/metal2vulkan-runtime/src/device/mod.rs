@@ -19,6 +19,7 @@ mod adopt;
 pub(super) mod argument_buffers;
 mod compiles;
 pub(super) mod create;
+mod creation_report;
 pub(super) mod float_tininess;
 pub(super) mod functions;
 pub(crate) mod handles;
@@ -1420,6 +1421,7 @@ impl Device {
             owned,
             cache,
         } = parts;
+        creation_report::stage("queue timelines", "vkCreateSemaphore");
         // Every pipeline made on the device from here on is made at the user-initiated class.
         // SAFETY: the device is live (the caller's contract), and its functions are its own.
         let raw = unsafe { compiles::route(raw) };
@@ -1456,7 +1458,7 @@ impl Device {
                 Ok(timeline) => timelines.push(timeline),
                 Err(error) => {
                     undo(&timelines);
-                    return Err(super::error::vulkan(error));
+                    return Err(creation_report::vulkan("vkCreateSemaphore")(error));
                 }
             }
         }
@@ -1464,6 +1466,7 @@ impl Device {
         // its queue, where the driver runs a queue's submissions one after another anyway
         // (`batch_order.rs`).
         let by_ends = crate::batch_order::by_ends(compile.policy(), description.driver_id);
+        creation_report::stage("worker threads", "Contexts/Completion/Scheduler::start");
         let threads = Contexts::start(THREADS).and_then(|contexts| {
             match Completion::start(queue_places.len()) {
                 Ok(completion) => match Scheduler::start(queue_places.len(), by_ends) {
@@ -1697,6 +1700,7 @@ impl Device {
             color_write_masks,
             sized_index_bind,
         };
+        creation_report::stage("priming", "prime::prime");
         // Before the exit hook is registered for this device (below): the first call of each
         // entry point of the exit guard's table (`prime.rs`).
         // SAFETY: the device is live, of `physical`, and enables timeline semaphores, and
@@ -1768,6 +1772,10 @@ impl Device {
         .iter()
         .any(|defect| properties.driver_defects.contains(defect))
         .then(|| Arc::new(Parking::new(queues.len())));
+        creation_report::stage(
+            "memory pools and host import probes",
+            "Memory::new / Importer::new",
+        );
         let mut memory = Memory::new(
             &memory_properties,
             max_allocation,
@@ -1952,6 +1960,7 @@ impl Device {
                 )
             })
         };
+        creation_report::stage("shader cache", "ShaderCache::start");
         let shader_cache = match ShaderCache::start(
             cache,
             &physical_properties,
@@ -2010,6 +2019,7 @@ impl Device {
         let frees = Arc::new(crate::free_thread::FreeThread::new(Arc::clone(&functions)));
         memory.post_frees_to(Arc::clone(&frees));
         (allocations.allocations).wait_for_frees_on(Arc::clone(&frees));
+        creation_report::stage("descriptor heaps and shared state", "DeviceShared");
         let resource_ids: Arc<Mutex<ResourceIds>> = Arc::default();
         let sampler_ids = lock(&resource_ids).sampler_id_reads();
         let depth_ranges = DepthRanges::of(compile.profile());
@@ -2200,6 +2210,7 @@ impl Device {
         // What the device allocated ahead goes back once its allocations come near the limit.
         device.give_back_ahead_near_the_limit();
         // The verdicts of its check of textures over host pages, where a record holds them.
+        creation_report::stage("in-place and submission checks", "recall checks");
         device.recall_in_place_checks();
         // Its check's verdict of the GPU idling between `VkQueue`s, where none is to be measured
         // or a record holds it (`queue_share.rs`).

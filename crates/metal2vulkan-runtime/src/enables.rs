@@ -25,7 +25,7 @@ use std::ffi::{c_char, CStr, CString};
 /// `VkPhysicalDeviceMaintenance8FeaturesKHR`, which `ash 0.38` predates, laid out as the registry
 /// defines it (extension number 575).
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Maintenance8Features {
     s_type: vk::StructureType,
     p_next: *mut std::ffi::c_void,
@@ -53,7 +53,7 @@ unsafe impl vk::ExtendsDeviceCreateInfo for Maintenance8Features {}
 /// `VkPhysicalDeviceShaderFmaFeaturesKHR`, which `ash 0.38` predates, laid out as the registry
 /// defines it (extension number 580).
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct ShaderFmaFeatures {
     s_type: vk::StructureType,
     p_next: *mut std::ffi::c_void,
@@ -85,7 +85,7 @@ unsafe impl vk::ExtendsDeviceCreateInfo for ShaderFmaFeatures {}
 /// `VkPhysicalDeviceDepthClampControlFeaturesEXT`, which `ash 0.38` predates, laid out as the
 /// registry defines it (extension number 583).
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct DepthClampControlFeatures {
     s_type: vk::StructureType,
     p_next: *mut std::ffi::c_void,
@@ -113,7 +113,7 @@ unsafe impl vk::ExtendsDeviceCreateInfo for DepthClampControlFeatures {}
 /// `VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT`, which `ash 0.38` predates, laid out as
 /// the registry defines it (extension number 573).
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct GeneratedCommandsFeatures {
     s_type: vk::StructureType,
     p_next: *mut std::ffi::c_void,
@@ -144,7 +144,7 @@ unsafe impl vk::ExtendsDeviceCreateInfo for GeneratedCommandsFeatures {}
 /// `VkPhysicalDevicePresentModeFifoLatestReadyFeaturesKHR` (and its `_EXT` alias), which `ash
 /// 0.38` predates, laid out as the registry defines it (extension number 362).
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct FifoLatestReadyFeatures {
     s_type: vk::StructureType,
     p_next: *mut std::ffi::c_void,
@@ -175,7 +175,7 @@ unsafe impl vk::ExtendsPhysicalDeviceFeatures2 for FifoLatestReadyFeatures {}
 /// `VkPhysicalDeviceVideoMaintenance2FeaturesKHR`, which `ash 0.38` predates, laid out as the
 /// registry defines it (extension number 587).
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct VideoMaintenance2Features {
     s_type: vk::StructureType,
     p_next: *mut std::ffi::c_void,
@@ -205,7 +205,7 @@ unsafe impl vk::ExtendsPhysicalDeviceFeatures2 for VideoMaintenance2Features {}
 /// `VkPhysicalDeviceUnifiedImageLayoutsFeaturesKHR`, which `ash 0.38` predates, laid out as the
 /// registry defines it (extension number 528).
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct UnifiedImageLayoutsFeatures {
     s_type: vk::StructureType,
     p_next: *mut std::ffi::c_void,
@@ -246,7 +246,7 @@ const fn pipeline_binary_structure(n: i32) -> vk::StructureType {
 
 /// `VkPhysicalDevicePipelineBinaryFeaturesKHR`, laid out as the registry defines it.
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct PipelineBinaryFeatures {
     s_type: vk::StructureType,
     p_next: *mut std::ffi::c_void,
@@ -310,7 +310,7 @@ unsafe impl vk::ExtendsPhysicalDeviceProperties2 for PipelineBinaryProperties {}
 
 /// `VkDevicePipelineBinaryInternalCacheControlKHR`, laid out as the registry defines it.
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct InternalCacheControl {
     s_type: vk::StructureType,
     p_next: *const std::ffi::c_void,
@@ -641,7 +641,7 @@ impl Structure {
 
 /// Every feature structure the runtime can chain. A structure that is not chained stays zeroed;
 /// its `pNext` link is null except during the one call that chains it.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 struct FeatureChain {
     core: vk::PhysicalDeviceFeatures,
     v11: vk::PhysicalDeviceVulkan11Features<'static>,
@@ -1562,6 +1562,30 @@ impl Enables {
         }
     }
 
+    /// The actual enables, for a failed creation only. Keep true fields and structure names;
+    /// omit pointers, false fields and empty structures from the private chain's Debug output.
+    pub(super) fn creation_diagnostic(&self) -> String {
+        let mut lines = vec![format!("extensions={:?}", self.names)];
+        let mut structure = "";
+        let mut fields = Vec::new();
+        let debug = format!("{:#?}", self.chain);
+        for line in debug.lines() {
+            let line = line.trim();
+            if let Some((_, name)) = line.split_once(": ") {
+                if let Some(name) = name.strip_suffix(" {") {
+                    structure = name;
+                    fields.clear();
+                } else if name == "1," {
+                    fields.push(line.trim_end_matches(","));
+                }
+            } else if line == "}," && !fields.is_empty() {
+                lines.push(format!("{structure} {{ {} }}", fields.join(", ")));
+                fields.clear();
+            }
+        }
+        lines.join("\n")
+    }
+
     /// Hands `create` the `VkDeviceCreateInfo` with `queues` and these enables. Every chained
     /// structure lives until `create` returns.
     pub(super) fn with_create_info<R>(
@@ -1590,4 +1614,29 @@ pub(super) fn names_of(extension: VkExtension) -> impl Iterator<Item = &'static 
         .iter()
         .filter(move |(named, _)| *named == extension)
         .map(|(_, name)| *name)
+}
+
+#[cfg(test)]
+mod creation_tests {
+    use super::*;
+
+    #[test]
+    fn diagnostic_lists_true_fields_without_pointers_or_false_fields() {
+        let mut enables = Enables::of(
+            &EnableSet::default(),
+            ApiVersion::V1_2,
+            &BTreeSet::new(),
+            &[],
+        )
+        .unwrap();
+        enables.enable_graphics_pipeline_library();
+        let diagnostic = enables.creation_diagnostic();
+        assert!(diagnostic.contains("VK_EXT_graphics_pipeline_library"));
+        assert!(diagnostic.contains("PhysicalDeviceVulkan12Features {"));
+        assert!(diagnostic.contains("timeline_semaphore: 1"));
+        assert!(diagnostic.contains("host_query_reset: 1"));
+        assert!(diagnostic.contains("graphics_pipeline_library: 1"));
+        assert!(!diagnostic.contains("p_next"));
+        assert!(!diagnostic.contains(": 0"));
+    }
 }
