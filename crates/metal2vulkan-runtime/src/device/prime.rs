@@ -886,6 +886,13 @@ impl Primer<'_> {
                 LayoutToken::new(TOKEN_DISPATCH, std::ptr::null(), 4),
             ];
             let layout_info = LayoutCreateInfo::new(16, layout, &tokens);
+            // `METAL2VULKAN_FAIL_GENERATED_COMMANDS=1` answers this call as an RX 9070's driver
+            // does, so the fallback in `Device::system_default_with` can be tried on any device.
+            if std::env::var_os("METAL2VULKAN_FAIL_GENERATED_COMMANDS").is_some_and(|v| v == "1") {
+                return Err(vulkan("vkCreateIndirectCommandsLayoutEXT")(
+                    vk::Result::ERROR_UNKNOWN,
+                ));
+            }
             let commands_layout = commands
                 .create_commands_layout(&layout_info)
                 .map_err(vulkan("vkCreateIndirectCommandsLayoutEXT"))?;

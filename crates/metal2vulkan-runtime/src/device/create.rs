@@ -2135,7 +2135,47 @@ impl Device {
     /// A failed call reports its initialization stage, Vulkan failure and available GPU/driver
     /// identity on stderr. A successful call, including a fallback to another device, emits no
     /// creation report. Failure of `vkCreateDevice` also reports its extensions and true features.
+    ///
+    /// Where the device has `VK_EXT_device_generated_commands` but the driver fails to make the
+    /// extension's objects while the device is primed (an AMD RX 9070's driver answers
+    /// `vkCreateIndirectCommandsLayoutEXT` with `VK_ERROR_UNKNOWN`), the call makes the device again
+    /// with the extension withheld, as [`DeviceOptions::withhold_generated_commands`] does, says so
+    /// once on stderr, and withholds it in every later call of the process.
     pub fn system_default_with(options: &DeviceOptions) -> Result<Device, Error> {
+        static GENERATED_REFUSED: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        let withheld = |options: &DeviceOptions| {
+            let mut options = options.clone();
+            options.withhold_generated_commands = true;
+            options
+        };
+        if !options.withhold_generated_commands
+            && GENERATED_REFUSED.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return Self::system_default_once(&withheld(options));
+        }
+        let made = Self::system_default_once(options);
+        match made {
+            Err(error)
+                if !options.withhold_generated_commands
+                    && matches!(
+                        creation_report::last_failure(),
+                        Some(("priming generated commands", _))
+                    ) =>
+            {
+                GENERATED_REFUSED.store(true, std::sync::atomic::Ordering::Relaxed);
+                use std::io::Write as _;
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "metal2vulkan: the driver failed to make VK_EXT_device_generated_commands objects ({error}); making the device without that extension"
+                );
+                Self::system_default_once(&withheld(options))
+            }
+            other => other,
+        }
+    }
+
+    fn system_default_once(options: &DeviceOptions) -> Result<Device, Error> {
         creation_report::run(|| {
             creation_report::stage("shader cache setup", "CacheSetup::of");
             let cache = CacheSetup::of(&options.shader_cache, "system_default_with")?;

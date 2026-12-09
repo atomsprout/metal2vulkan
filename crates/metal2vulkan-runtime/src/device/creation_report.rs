@@ -17,6 +17,13 @@ pub(super) struct Context {
 
 thread_local! {
     static CURRENT: RefCell<Option<Context>> = const { RefCell::new(None) };
+    /// The stage and function of this thread's last failed creation, kept after [`run`] returns.
+    static LAST_FAILURE: RefCell<Option<(&'static str, &'static str)>> = const { RefCell::new(None) };
+}
+
+/// The stage and function where this thread's last failed creation stopped.
+pub(super) fn last_failure() -> Option<(&'static str, &'static str)> {
+    LAST_FAILURE.with(|last| *last.borrow())
 }
 
 /// Run the whole creation, restoring an outer creation even when the caller unwinds.
@@ -31,7 +38,9 @@ pub(super) fn run<T>(create: impl FnOnce() -> Result<T, Error>) -> Result<T, Err
         Restore(CURRENT.with(|current| current.borrow_mut().replace(Context::default())));
     let made = create();
     if made.is_err() {
-        let report = snapshot().unwrap_or_default().report();
+        let context = snapshot().unwrap_or_default();
+        LAST_FAILURE.with(|last| *last.borrow_mut() = Some((context.stage, context.function)));
+        let report = context.report();
         // Diagnostics must not turn a returned error into a panic if stderr is closed.
         let _ = std::io::stderr().lock().write_all(report.as_bytes());
     }
