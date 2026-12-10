@@ -709,6 +709,63 @@ pub(super) fn refuse_unwritable(window: &ImportWindow, _counts: &Counters) -> Re
     }
 }
 
+/// What a no-copy object is where the device refuses the import of its pages (vphone-windows):
+/// the environment variable `VPHONE_HOST_MEMORY` chooses, and unset, the device's vendor does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HostPagesMode {
+    /// A refused import is the call's refusal, as upstream (`import`; every vendor but AMD).
+    Import,
+    /// A refused import is a copy of the pages (`fallback`; AMD, whose Windows driver refuses
+    /// imports other drivers take).
+    Fallback,
+    /// No pointer is imported: every no-copy object that could be a copy is one (`copy`).
+    Copy,
+}
+
+/// PCI's vendor ID of AMD.
+const AMD: u32 = 0x1002;
+
+/// The mode of a device of `vendor_id` ([`HostPagesMode`]); announced once where it is not
+/// `Import`.
+pub(super) fn host_pages_mode(vendor_id: u32) -> HostPagesMode {
+    static CHOSEN: std::sync::OnceLock<Option<HostPagesMode>> = std::sync::OnceLock::new();
+    static SAID: std::sync::Once = std::sync::Once::new();
+    let chosen = *CHOSEN.get_or_init(|| {
+        let value = std::env::var("VPHONE_HOST_MEMORY").ok()?;
+        match value.trim().to_ascii_lowercase().as_str() {
+            "import" => Some(HostPagesMode::Import),
+            "fallback" => Some(HostPagesMode::Fallback),
+            "copy" => Some(HostPagesMode::Copy),
+            "" | "auto" => None,
+            other => {
+                eprintln!(
+                    "metal2vulkan: VPHONE_HOST_MEMORY={other} is not import, fallback, copy or \
+                     auto; using auto"
+                );
+                None
+            }
+        }
+    });
+    let mode = chosen.unwrap_or(match vendor_id == AMD {
+        true => HostPagesMode::Fallback,
+        false => HostPagesMode::Import,
+    });
+    if mode != HostPagesMode::Import {
+        SAID.call_once(|| {
+            let why = match chosen.is_some() {
+                true => "set by VPHONE_HOST_MEMORY",
+                false => "the default for an AMD device",
+            };
+            let what = match mode {
+                HostPagesMode::Copy => "the GPU uses copies of the phone's memory, none imported",
+                _ => "memory the driver refuses to import is copied instead",
+            };
+            eprintln!("metal2vulkan: host memory mode {mode:?} ({why}): {what}");
+        });
+    }
+    mode
+}
+
 /// The refusal of host memory this device cannot import exactly.
 pub(super) fn not_importable() -> Error {
     Error::Unsupported(Unsupported::not_representable(Feature::HostMemory))

@@ -26,7 +26,7 @@ use super::host_aliases::Kind;
 use super::host_bytes::HostBytes;
 use super::host_memory::{
     based_size, binds_in, buffer_base, import_refused, import_window, not_importable,
-    refuse_unwritable, refused, unpinnable, Deallocator, HostMemory, HostParts, HostRelease,
+    host_pages_mode, refuse_unwritable, refused, unpinnable, HostPagesMode, Deallocator, HostMemory, HostParts, HostRelease,
     ImportRequest, ImportWindow, Importer, KeepAlive, Source,
 };
 use super::host_ram::{RamOnDevice, Routed};
@@ -498,7 +498,8 @@ impl Device {
             gate,
             runs,
         } = memory.into_parts();
-        let host = host_window(call, importer, pointer, length, source, drops_writes)?;
+        let mode = host_pages_mode(self.properties().vendor_id);
+        let host = host_window(call, importer, pointer, length, source, drops_writes, mode)?;
         let window = host.window;
         if of_heap && window.offset != 0 {
             let alignment = importer.page.max(importer.alignment);
@@ -620,14 +621,16 @@ impl Device {
                     });
                 }
                 let refused_by_host = copyable
-                    && host.by_pointer
-                    && gate.as_ref().is_some_and(|gate| {
-                        let request = ImportRequest {
-                            start: NonNull::new(window.start as *mut u8).unwrap_or(pointer),
-                            length: window.size,
-                        };
-                        !gate(request)
-                    });
+                    && (mode == HostPagesMode::Copy
+                        || (host.by_pointer
+                            && gate.as_ref().is_some_and(|gate| {
+                                let request = ImportRequest {
+                                    start: NonNull::new(window.start as *mut u8)
+                                        .unwrap_or(pointer),
+                                    length: window.size,
+                                };
+                                !gate(request)
+                            })));
                 if refused_by_host {
                     shared.counts.host_import_refused_by_host();
                     // SAFETY: the caller's contract.
@@ -681,7 +684,7 @@ impl Device {
                     // An import the device and the gate admitted that then failed, or pages the
                     // runtime refused for the driver that no dma-buf of them served: a copy,
                     // announced.
-                    Err(error) if copyable && copies_after(&error) => {
+                    Err(error) if copyable && copies_after(&error, mode) => {
                         // SAFETY: the caller's contract.
                         let copied = unsafe {
                             self.copied_buffer(copy, release, dirty, CopiedFor::Failed(error))
@@ -799,7 +802,8 @@ impl Device {
         } = memory.into_parts();
         // A buffer whose GPU writes are dropped keeps them dropped over its new pages.
         let drops_writes = cell.drops_writes();
-        let host = host_window(call, importer, pointer, length, source, drops_writes)?;
+        let mode = host_pages_mode(self.properties().vendor_id);
+        let host = host_window(call, importer, pointer, length, source, drops_writes, mode)?;
         let window = host.window;
         if heap.is_some() && window.offset != 0 {
             let alignment = importer.page.max(importer.alignment);
@@ -913,7 +917,9 @@ impl Device {
                 let gate = gate.filter(|_| {
                     copyable && !read_only_copy && host.by_pointer && !moved && !chunk_bound
                 });
-                let refused_by_host = match gate {
+                let forced =
+                    mode == HostPagesMode::Copy && copyable && !read_only_copy && !moved && !chunk_bound;
+                let refused_by_host = forced || match gate {
                     Some(gate) => {
                         // Asked with no lock of the runtime's held: the textures over detached
                         // bytes are let go of meanwhile, and settled again after it.
@@ -968,7 +974,7 @@ impl Device {
                         self.import_by_pointer(importer, pointer, length, host, class)
                     } {
                         Ok(imported) => Ok(imported),
-                        Err(error) if copyable && copies_after(&error) => Err(Some(error)),
+                        Err(error) if copyable && copies_after(&error, mode) => Err(Some(error)),
                         Err(error) => return Err(error),
                     },
                 };
@@ -1037,7 +1043,7 @@ impl Device {
                             // An import of the caller's dma-bufs the gate admitted that then
                             // failed, or that served pages the runtime refused for the driver: a
                             // copy, as where the pointer's fails.
-                            Err(error) if copyable && copies_after(&error) => Err(Some(error)),
+                            Err(error) if copyable && copies_after(&error, mode) => Err(Some(error)),
                             Err(error) => return Err(error),
                         };
                         if was_settled {
@@ -2071,8 +2077,10 @@ enum CopiedFor {
 /// runtime's refusal of pages the kernel cannot pin, made for a driver whose failed import of them
 /// breaks its later allocations ([`unpinnable`]), which no dma-buf of them served. A lost device
 /// does not, nor does misuse.
-fn copies_after(error: &Error) -> bool {
-    matches!(error, Error::OutOfMemory(_) | Error::Vulkan(_)) || *error == unpinnable()
+fn copies_after(error: &Error, mode: HostPagesMode) -> bool {
+    matches!(error, Error::OutOfMemory(_) | Error::Vulkan(_))
+        || *error == unpinnable()
+        || (mode != HostPagesMode::Import && refused(error))
 }
 
 /// What an import of the caller's dma-bufs (`dma_buf.rs`) that `failed` answers, made where the
@@ -2101,6 +2109,7 @@ fn host_window(
     length: u64,
     source: Option<Source>,
     drops_writes: bool,
+    mode: HostPagesMode,
 ) -> Result<HostWindow, Error> {
     let source = source.filter(|_| importer.imports_dma_bufs() && !drops_writes);
     let at = pointer.as_ptr() as u64;
@@ -2108,7 +2117,9 @@ fn host_window(
         .map_err(|_| nil(call, Problem::BufferLength { length }))?;
     let by_pointer = importer.imports_pointers()
         && import_window(at, length, importer.page, importer.alignment).is_ok();
-    if !by_pointer && source.is_none() {
+    // Off `Import`, such a range goes on: its import is refused where it is tried, and the
+    // object is a copy of the pages (`copies_after`).
+    if !by_pointer && source.is_none() && mode == HostPagesMode::Import {
         return Err(not_importable());
     }
     Ok(HostWindow {
