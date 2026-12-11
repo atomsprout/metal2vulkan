@@ -1230,7 +1230,7 @@ pub(crate) fn enable_set(description: &DeviceDescription, options: &DeviceOption
     }
     set.extensions
         .retain(|extension| !options.withheld_extensions.contains(extension));
-    withhold_by_name(&mut set);
+    withhold_by_name(&mut set, description);
     set
 }
 
@@ -1240,13 +1240,29 @@ pub(crate) fn enable_set(description: &DeviceDescription, options: &DeviceOption
 /// device is then made without, as if the options withheld them. The line is printed once, on
 /// stderr, with what is enabled after that. Withholding one that another enabled one requires
 /// refuses the device, as for the options' sets.
-fn withhold_by_name(set: &mut EnableSet) {
-    let named: Vec<String> = std::env::var("VPHONE_VK_WITHHOLD")
-        .unwrap_or_default()
-        .split(|c: char| c == ',' || c.is_whitespace())
-        .filter(|name| !name.is_empty())
-        .map(str::to_ascii_lowercase)
-        .collect();
+///
+/// Without the variable, one card family has a list of its own: AMD's Radeon RX 9000 cards (device
+/// IDs 0x75xx) are made without `DynamicRenderingLocalRead`. Reported on Windows with AMD's driver
+/// 26.11.2 (atomsprout/vphone-windows issue 12, December 2026): an RX 9060 XT (0x7590) and an RX
+/// 9070 (0x7550) reached iOS's Home Screen and crashed soon after with it; the RX 9060 XT stayed up
+/// and opened apps without it. An RX 6700 XT (0x73df), whose driver has another shader compiler,
+/// drew a black picture without it, so the list is the family's, not the vendor's. Setting the
+/// variable, to `none` for nothing, replaces the list.
+fn withhold_by_name(set: &mut EnableSet, description: &DeviceDescription) {
+    const AMD: u32 = 0x1002;
+    let asked = std::env::var("VPHONE_VK_WITHHOLD").ok();
+    let family = asked.is_none()
+        && description.vendor_id == AMD
+        && description.device_id & 0xff00 == 0x7500;
+    let named: Vec<String> = match family {
+        true => vec!["dynamicrenderinglocalread".to_owned()],
+        false => asked
+            .unwrap_or_default()
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case("none"))
+            .map(str::to_ascii_lowercase)
+            .collect(),
+    };
     let is_named = |name: String| named.contains(&name.to_ascii_lowercase());
     let mut withheld = Vec::new();
     set.features.retain(|feature| {
@@ -1279,8 +1295,12 @@ fn withhold_by_name(set: &mut EnableSet) {
                 .iter()
                 .filter(|name| !withheld.iter().any(|w| w.eq_ignore_ascii_case(name)))
                 .collect();
+            let why = match family {
+                true => "the default for an AMD Radeon RX 9000 card; VPHONE_VK_WITHHOLD=none keeps them",
+                false => "VPHONE_VK_WITHHOLD",
+            };
             eprintln!(
-                "metal2vulkan: VPHONE_VK_WITHHOLD: the device is made without {withheld:?}; not among its enables, so ignored: {unknown:?}"
+                "metal2vulkan: the device is made without {withheld:?} ({why}); not among its enables, so ignored: {unknown:?}"
             );
         }
     });
