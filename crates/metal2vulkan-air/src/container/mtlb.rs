@@ -590,7 +590,6 @@ fn function<'a>(
     }
     let missing = || container_error(ContainerError::MissingTag, entry);
     let (public_at, private_at, bitcode_at) = offsets.ok_or_else(missing)?;
-    let size = size.ok_or_else(missing)?;
     let (air_version, language_version) = versions.ok_or_else(missing)?;
 
     let bitcode_start = header
@@ -598,6 +597,23 @@ fn function<'a>(
         .offset
         .checked_add(bitcode_at)
         .ok_or_else(|| container_error(ContainerError::BadOffset, entry))?;
+    // A library written for a deployment target before `MDSZ` existed (seen: SDL2's own, built
+    // for iOS 9, AIR 1.8) states no module size. Its module is a bitcode wrapper, whose header
+    // gives the size: magic 0x0B17C0DE, version, the bitcode's offset and its length, as u32s.
+    // The module, which the hash covers, is that padded to 16 bytes.
+    let size = match size {
+        Some(size) => size,
+        None => usize::try_from(bitcode_start)
+            .ok()
+            .and_then(|s| file.get(s..s.checked_add(16)?))
+            .filter(|h| h[..4] == [0xDE, 0xC0, 0x17, 0x0B])
+            .map(|h| {
+                let word =
+                    |i: usize| u64::from(u32::from_le_bytes([h[i], h[i + 1], h[i + 2], h[i + 3]]));
+                (word(8) + word(12)).next_multiple_of(16)
+            })
+            .ok_or_else(missing)?,
+    };
     let bitcode = bitcode_start
         .checked_add(size)
         .map(|e| (bitcode_start, e))

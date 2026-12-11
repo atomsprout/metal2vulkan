@@ -74,6 +74,11 @@ pub enum Access {
     Write,
     /// `access::read_write` (3).
     ReadWrite,
+    /// 4: what iOS 27's Metal writes where it brings a module from before AIR 2.0, which stated
+    /// no qualifier at the call, up to the current form before it hands the library to the
+    /// device (seen: SDL2's own shaders, AIR 1.8, whose `sample` arrives as the current
+    /// declaration with `i32 4`). The texture's access is the one its argument states.
+    Unstated,
 }
 
 impl Access {
@@ -83,6 +88,7 @@ impl Access {
             1 => Access::Read,
             2 => Access::Write,
             3 => Access::ReadWrite,
+            4 => Access::Unstated,
             _ => return None,
         })
     }

@@ -2295,8 +2295,14 @@ fn texture_immediates_bind() {
             ..
         }
     ));
-    // An access outside the qualifiers stays unknown; a non-constant flag does not bind.
+    // 4 is what iOS 27's Metal states for a call it brought up from before AIR 2.0.
     let args = [v(0), v(1), v(2), no, v(4), no, v(6), v(7), c.i32(4)];
+    let Ok(Bound::Air(AirIntrinsic::Texture(t))) = bind(sample, &args, &c.table) else {
+        panic!("bind");
+    };
+    assert_eq!(t.access, Some(Access::Unstated));
+    // An access outside the qualifiers stays unknown; a non-constant flag does not bind.
+    let args = [v(0), v(1), v(2), no, v(4), no, v(6), v(7), c.i32(5)];
     assert_eq!(bind(sample, &args, &c.table), Ok(Bound::Unknown));
     let args = [v(0), v(1), v(2), v(3), v(4), no, v(6), v(7), zero];
     assert_eq!(

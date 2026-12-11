@@ -731,7 +731,7 @@ fn malformed_function_tags() {
         let err = parse(&b.build()).unwrap_err();
         assert_eq!(container_kind(&err), want, "{err:?}");
     };
-    for missing in [*b"NAME", *b"TYPE", *b"HASH", *b"MDSZ", *b"OFFT", *b"VERS"] {
+    for missing in [*b"NAME", *b"TYPE", *b"HASH", *b"OFFT", *b"VERS"] {
         check(&|f| f.omit.push(missing), ContainerError::MissingTag);
     }
     check(
