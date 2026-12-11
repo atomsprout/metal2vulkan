@@ -1230,7 +1230,60 @@ pub(crate) fn enable_set(description: &DeviceDescription, options: &DeviceOption
     }
     set.extensions
         .retain(|extension| !options.withheld_extensions.contains(extension));
+    withhold_by_name(&mut set);
     set
+}
+
+/// A way to find which enabled feature a driver mishandles, on a machine nobody can debug on:
+/// `VPHONE_VK_WITHHOLD` names features and extensions of the enable set (as this file's
+/// `device enables` line prints them, separated by commas or spaces, case ignored), which the
+/// device is then made without, as if the options withheld them. The line is printed once, on
+/// stderr, with what is enabled after that. Withholding one that another enabled one requires
+/// refuses the device, as for the options' sets.
+fn withhold_by_name(set: &mut EnableSet) {
+    let named: Vec<String> = std::env::var("VPHONE_VK_WITHHOLD")
+        .unwrap_or_default()
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|name| !name.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let is_named = |name: String| named.contains(&name.to_ascii_lowercase());
+    let mut withheld = Vec::new();
+    set.features.retain(|feature| {
+        let name = format!("{feature:?}");
+        let keep = !is_named(name.clone());
+        if !keep {
+            withheld.push(name);
+        }
+        keep
+    });
+    set.extensions.retain(|extension| {
+        let name = format!("{extension:?}");
+        let keep = !is_named(name.clone());
+        if !keep {
+            withheld.push(name);
+        }
+        keep
+    });
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let features: Vec<String> = set.features.iter().map(|f| format!("{f:?}")).collect();
+        let extensions: Vec<String> = set.extensions.iter().map(|e| format!("{e:?}")).collect();
+        eprintln!(
+            "metal2vulkan: device enables: features: {}; extensions: {}",
+            features.join(" "),
+            extensions.join(" ")
+        );
+        if !named.is_empty() {
+            let unknown: Vec<&String> = named
+                .iter()
+                .filter(|name| !withheld.iter().any(|w| w.eq_ignore_ascii_case(name)))
+                .collect();
+            eprintln!(
+                "metal2vulkan: VPHONE_VK_WITHHOLD: the device is made without {withheld:?}; not among its enables, so ignored: {unknown:?}"
+            );
+        }
+    });
 }
 
 /// The extensions of the dma-buf route (`dma_buf.rs`) of a device listing `listed`:
