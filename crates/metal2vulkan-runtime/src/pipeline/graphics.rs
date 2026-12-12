@@ -1201,6 +1201,18 @@ impl VariantObjects {
             creation_log::note(|| "turn".to_owned(), at.elapsed());
         }
         let started = std::time::Instant::now();
+        // vphone-windows: what a fault inside the driver's making is said to have been making.
+        let _noted = crate::making_note::making(|| {
+            format!(
+                "a graphics pipeline: vertex function {}, topology {:?}, {}",
+                self.making_name(),
+                key.topology,
+                match libraries {
+                    Some(_) => "linked from libraries",
+                    None => "made whole",
+                },
+            )
+        });
         let (created, withheld) = crate::driver_facts::expecting(expected, || {
             content.with_infos(self, render_pass.raw, |infos| match libraries {
                 Some(libraries) => {

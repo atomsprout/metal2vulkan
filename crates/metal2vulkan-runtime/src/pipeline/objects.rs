@@ -300,6 +300,15 @@ impl VariantObjects {
         crate::making_note::named(&self.content, name);
     }
 
+    /// vphone-windows: the function's name as noted, and the variant, for a making's note.
+    pub(super) fn making_name(&self) -> String {
+        format!(
+            "`{}`, variant {}",
+            crate::making_note::name_of(&self.content),
+            crate::shader_cache::store::hex(&self.content),
+        )
+    }
+
     /// The description of a making of `kind` of one of its `VkPipeline`s, begun with its
     /// content ([`variant_content`]); the making adds its own state.
     pub(super) fn making(&self, kind: &str) -> Making {

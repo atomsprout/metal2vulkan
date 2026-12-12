@@ -1622,6 +1622,12 @@ impl GraphicsState {
         }
         let stand_in = !key.storage_images.is_empty();
         let base = RenderVariant::of(device, key, found)?;
+        // vphone-windows: the functions a fault inside the driver's making is said to be of.
+        base.objects.of_function(&format!(
+            "{}` and fragment `{}",
+            stage_name(&descriptor.vertex),
+            descriptor.fragment.as_ref().map_or_else(|| "none".to_owned(), stage_name),
+        ));
         if binary_archive::combines_stages(device, options, descriptor) {
             device.degrade(Degradation::CombinedArchiveStages, || {
                 (
