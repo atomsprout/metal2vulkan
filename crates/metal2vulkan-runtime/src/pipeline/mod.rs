@@ -808,6 +808,7 @@ impl ComputePipelineState {
         }
         let stand_in = !key.storage_images.is_empty();
         let base = Variant::of(device, key, found)?;
+        base.objects.of_function(function.function.info().name);
         // The device's neutrals the base's plan for nothing bound may bind (an unbound texture,
         // sampler or texel slot's), made here, where the creation may wait, so that no dispatch's
         // encoding makes one (`neutral.rs`; `RenderPipelineState::make_neutrals`). One that fails
@@ -1717,7 +1718,9 @@ impl Variant {
         let _noted = NoteEntries(device);
         let (found, _) = Variant::compiled(&Sources::later(device), function, descriptor, &key)
             .map_err(|error| compile_error(device, error))?;
-        Variant::of(device, key, found)
+        let variant = Variant::of(device, key, found)?;
+        variant.objects.of_function(function.function.info().name);
+        Ok(variant)
     }
 
     /// The pipeline of `descriptor` with `function` its kernel or tile function, under `key`:

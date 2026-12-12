@@ -101,6 +101,7 @@ mod families;
 #[doc(hidden)]
 pub use execution::{ExecutedPipeline, Execution};
 mod exit_guard;
+mod making_note;
 pub use exit_guard::process_exiting;
 #[doc(hidden)]
 pub use exit_guard::{registrations as exit_registrations, Registrations as ExitRegistrations};

@@ -294,6 +294,12 @@ fn variant_content(layout: &PipelineLayout, stages: &[StageModule], words: &[Has
 }
 
 impl VariantObjects {
+    /// vphone-windows: remember the Metal function these were made from, for a making's note
+    /// (`making_note.rs`).
+    pub(super) fn of_function(&self, name: &str) {
+        crate::making_note::named(&self.content, name);
+    }
+
     /// The description of a making of `kind` of one of its `VkPipeline`s, begun with its
     /// content ([`variant_content`]); the making adds its own state.
     pub(super) fn making(&self, kind: &str) -> Making {
@@ -1084,6 +1090,21 @@ impl VariantObjects {
         let started = std::time::Instant::now();
         // With what the driver reports of the making: a pipeline found in its record's cache
         // reads no data back (`shader_cache/driver.rs`).
+        // vphone-windows: what a fault inside the driver's compile is said to have been making.
+        let noted = crate::making_note::making(|| {
+            format!(
+                "a compute pipeline: function `{}`, variant {}, required subgroup size {:?}, \
+                 stage flags {:#x}, {} specialization constant(s) in {} byte(s), \
+                 indirect-bindable {}",
+                crate::making_note::name_of(&self.content),
+                crate::shader_cache::store::hex(&self.content),
+                c.required_subgroup_size,
+                c.stage_flags.as_raw(),
+                c.specialization.entries.len(),
+                c.specialization.data.len(),
+                bindable,
+            )
+        });
         let created = shared
             .make_pipelines_reported(making, |cache| {
                 let mut feedback = vk::PipelineCreationFeedbackCreateInfo::default()
@@ -1101,7 +1122,9 @@ impl VariantObjects {
                     .flatten();
                 (made, found)
             })
-            .map_err(|(_, error)| vulkan(error))?;
+            .map_err(|(_, error)| vulkan(error));
+        drop(noted);
+        let created = created?;
         let created_in = started.elapsed();
         drop(leader);
         drop(turn);
