@@ -713,17 +713,22 @@ pub(super) fn refuse_unwritable(window: &ImportWindow, _counts: &Counters) -> Re
 /// the environment variable `VPHONE_HOST_MEMORY` chooses, and unset, the device's vendor does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum HostPagesMode {
-    /// A refused import is the call's refusal, as upstream (`import`; every vendor but AMD).
+    /// A refused import is the call's refusal, as upstream (`import`; every vendor but AMD and
+    /// Intel).
     Import,
     /// A refused import is a copy of the pages (`fallback`; AMD, whose Windows driver refuses
     /// imports other drivers take).
     Fallback,
-    /// No pointer is imported: every no-copy object that could be a copy is one (`copy`).
+    /// No pointer is imported: every no-copy object that could be a copy is one (`copy`; Intel,
+    /// whose Windows driver on an Arc card takes the import and then loses the device).
     Copy,
 }
 
 /// PCI's vendor ID of AMD.
 const AMD: u32 = 0x1002;
+
+/// PCI's vendor ID of Intel.
+const INTEL: u32 = 0x8086;
 
 /// The mode of a device of `vendor_id` ([`HostPagesMode`]); announced once where it is not
 /// `Import`.
@@ -746,14 +751,16 @@ pub(super) fn host_pages_mode(vendor_id: u32) -> HostPagesMode {
             }
         }
     });
-    let mode = chosen.unwrap_or(match vendor_id == AMD {
-        true => HostPagesMode::Fallback,
-        false => HostPagesMode::Import,
+    let mode = chosen.unwrap_or(match vendor_id {
+        AMD => HostPagesMode::Fallback,
+        INTEL => HostPagesMode::Copy,
+        _ => HostPagesMode::Import,
     });
     if mode != HostPagesMode::Import {
         SAID.call_once(|| {
             let why = match chosen.is_some() {
                 true => "set by VPHONE_HOST_MEMORY",
+                false if vendor_id == INTEL => "the default for an Intel device",
                 false => "the default for an AMD device",
             };
             let what = match mode {
