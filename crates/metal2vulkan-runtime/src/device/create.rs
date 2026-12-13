@@ -1242,21 +1242,51 @@ pub(crate) fn enable_set(description: &DeviceDescription, options: &DeviceOption
 /// refuses the device, as for the options' sets.
 ///
 /// Without the variable, one card family has a list of its own: AMD's Radeon RX 9000 cards (device
-/// IDs 0x75xx) are made without `DynamicRenderingLocalRead`. Reported on Windows with AMD's driver
-/// 26.11.2 (atomsprout/vphone-windows issue 12, December 2026): an RX 9060 XT (0x7590) and an RX
-/// 9070 (0x7550) reached iOS's Home Screen and crashed soon after with it; the RX 9060 XT stayed up
-/// and opened apps without it. An RX 6700 XT (0x73df), whose driver has another shader compiler,
-/// drew a black picture without it, so the list is the family's, not the vendor's. Setting the
-/// variable, to `none` for nothing, replaces the list.
-fn withhold_by_name(set: &mut EnableSet, description: &DeviceDescription) {
+/// IDs 0x75xx) are made without `DynamicRenderingLocalRead`, `ShaderMaximalReconvergence` and
+/// `ShaderQuadControl`, and without the two extensions that carry them. Reported on Windows with
+/// AMD's driver 26.11.2 (atomsprout/vphone-windows issue 12, December 2026).
+///
+/// With `DynamicRenderingLocalRead`, an RX 9060 XT (0x7590) and an RX 9070 (0x7550) reached iOS's
+/// Home Screen and crashed soon after; the RX 9060 XT stayed up and opened apps without it. An RX
+/// 6700 XT (0x73df), whose driver has another shader compiler, drew a black picture without it, so
+/// the list is the family's, not the vendor's.
+///
+/// The other three are for a fault in the same driver's shader compiler: it read address 0 while
+/// making a graphics pipeline for iOS's glass-blur fragment shader on an RX 9070, and while making
+/// a compute pipeline for its blur kernel on an RX 9070 XT, both at the same place in
+/// `amdvlk64.dll`. Those two shaders have one thing in common that little else uses:
+/// `SPV_KHR_maximal_reconvergence`. `ShaderQuadControl` requires it, so it goes with it. A reporter
+/// with an RX 9070 then reached iOS's Home Screen with the five names withheld. Which of the three
+/// the driver mishandles is not known; no card of the family is here to narrow it down.
+///
+/// Setting the variable, to `none` for nothing, replaces the list.
+/// The names a card family is made without where `VPHONE_VK_WITHHOLD` says nothing, in lower case:
+/// AMD's Radeon RX 9000 cards (device IDs 0x75xx), and no other card. [`withhold_by_name`] says
+/// what each name is for.
+fn family_withhold(vendor_id: u32, device_id: u32) -> Vec<String> {
     const AMD: u32 = 0x1002;
+    if vendor_id != AMD || device_id & 0xff00 != 0x7500 {
+        return Vec::new();
+    }
+    [
+        "dynamicrenderinglocalread",
+        "shadermaximalreconvergence",
+        "shaderquadcontrol",
+        "khrshadermaximalreconvergence",
+        "khrshaderquadcontrol",
+    ]
+    .iter()
+    .map(|name| (*name).to_owned())
+    .collect()
+}
+
+fn withhold_by_name(set: &mut EnableSet, description: &DeviceDescription) {
     let asked = std::env::var("VPHONE_VK_WITHHOLD").ok();
-    let family =
-        asked.is_none() && description.vendor_id == AMD && description.device_id & 0xff00 == 0x7500;
-    let named: Vec<String> = match family {
-        true => vec!["dynamicrenderinglocalread".to_owned()],
-        false => withhold_names(&asked.unwrap_or_default()),
+    let named: Vec<String> = match &asked {
+        None => family_withhold(description.vendor_id, description.device_id),
+        Some(asked) => withhold_names(asked),
     };
+    let family = asked.is_none() && !named.is_empty();
     let is_named = |name: String| named.contains(&name.to_ascii_lowercase());
     let mut withheld = Vec::new();
     set.features.retain(|feature| {
@@ -2428,7 +2458,7 @@ impl Device {
 
 #[cfg(test)]
 mod tests {
-    use super::{deliver, withhold_names, MessageSink};
+    use super::{deliver, family_withhold, withhold_names, MessageSink};
     use ash::vk;
     use metal2vulkan::device::{DriverDiagnostic, DriverFact};
     use metal2vulkan::vk::{DynamicState as D, PrimitiveTopology as T};
@@ -2455,6 +2485,46 @@ mod tests {
                 "subgroupsizecontrol".to_owned(),
                 "computefullsubgroups".to_owned(),
             ]
+        );
+    }
+
+    /// Only AMD's Radeon RX 9000 cards (vendor 0x1002, device IDs 0x75xx) have a list of their own,
+    /// and it holds the names that the reports on those cards point at: an older Radeon, another
+    /// vendor's card with the same device ID, and the family's own ID under another vendor get
+    /// nothing.
+    #[test]
+    fn only_the_radeon_rx_9000_family_is_made_without_names_of_its_own() {
+        let rx_9070 = family_withhold(0x1002, 0x7550);
+        assert_eq!(
+            rx_9070,
+            vec![
+                "dynamicrenderinglocalread".to_owned(),
+                "shadermaximalreconvergence".to_owned(),
+                "shaderquadcontrol".to_owned(),
+                "khrshadermaximalreconvergence".to_owned(),
+                "khrshaderquadcontrol".to_owned(),
+            ]
+        );
+        assert_eq!(family_withhold(0x1002, 0x7590), rx_9070, "RX 9060 XT");
+        assert_eq!(
+            family_withhold(0x1002, 0x75ff),
+            rx_9070,
+            "the family's last"
+        );
+        assert_eq!(
+            family_withhold(0x1002, 0x73df),
+            Vec::<String>::new(),
+            "RX 6700 XT"
+        );
+        assert_eq!(
+            family_withhold(0x10de, 0x7550),
+            Vec::<String>::new(),
+            "NVIDIA"
+        );
+        assert_eq!(
+            family_withhold(0x8086, 0x7550),
+            Vec::<String>::new(),
+            "Intel"
         );
     }
 
