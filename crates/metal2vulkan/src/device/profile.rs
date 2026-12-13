@@ -1234,6 +1234,13 @@ pub enum DriverWorkaround {
     /// combination of those modes and with or without the decoration. Keyed on NVIDIA's driver
     /// on every GPU, the others unmeasured. Such a profile rounds a `half` in another form
     /// (`lower::arith::narrow::controlled_modes`).
+    ///
+    /// AMD's Windows driver 26.11.2 (`VK_DRIVER_ID_AMD_PROPRIETARY`) on the Radeon RX 5600 XT
+    /// (`deviceID` 0x731f, RDNA1) takes it too: with those 16-bit modes declared, iOS's Liquid
+    /// Glass (its blur kernels and `glass_background_*` fragments) drew purple, `(0.43, 0.43,
+    /// 0.98)` where white belongs, and left white crescents under the home screen's widgets;
+    /// with the other form the glass draws white. Keyed on AMD's proprietary driver whatever its
+    /// GPU.
     HalfConversionPairFolded,
     /// The driver refuses a fragment shader that reads both barycentric builtins,
     /// `BaryCoordKHR` and `BaryCoordNoPerspKHR`, at pipeline creation, where Metal compiles a
@@ -1433,6 +1440,18 @@ pub enum DriverWorkaround {
     /// driver whatever its GPU, whatever its release, in `device::derive`. Recorded on the profile
     /// alone: it changes no leaf encoding, refuses nothing and reduces no module.
     RegisterAllocatorOverflowsLargeModules,
+    /// The driver's shader compiler exports a fragment shader's 16-bit `float` color output (an
+    /// `Output` variable of `half` lanes, under `StorageInputOutput16`) packed two lanes to a
+    /// 32-bit register, which the color export then reads as one 32-bit `float` per lane: a `half`
+    /// output of `(1, 1, 1, 1)` reaches an `RGBA16Float` attachment as `0x2001` in each channel
+    /// (the bits `0x3c003c00` read as a `float`, then rounded to `half`), or as zero. Measured on
+    /// the AMD Radeon RX 5600 XT (`deviceID` 0x731f, RDNA1) under AMD's Windows driver 26.11.2
+    /// (`VK_DRIVER_ID_AMD_PROPRIETARY`, its own shader compiler): iOS's compositor drew a black
+    /// picture, its `RGBA16Float` framebuffers all zeros; with the outputs declared as 32-bit
+    /// `float` it draws. Keyed on AMD's proprietary driver whatever its GPU, the others unmeasured.
+    /// Such a profile declares every color output with 32-bit lanes (`lower::stage_io::plan`'s
+    /// `half_variable`), converting the `half` the function returns exactly.
+    HalfColorOutputsMisexported,
 }
 
 #[cfg(test)]

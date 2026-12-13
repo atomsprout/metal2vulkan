@@ -406,6 +406,12 @@ fn by_identity(desc: &DeviceDescription) -> Vec<DriverWorkaround> {
             }
             found
         }
+        // A `half` color output exported as if its lanes were 32-bit, and the 16-bit float
+        // controls of a `half` round trip miscompiled, on every GPU it drives.
+        Some(vk::DriverId::AMD_PROPRIETARY) => vec![
+            DriverWorkaround::HalfColorOutputsMisexported,
+            DriverWorkaround::HalfConversionPairFolded,
+        ],
         // A register allocator that faults compiling a module past a word bound, on every GPU it
         // drives.
         Some(vk::DriverId::INTEL_OPEN_SOURCE_MESA) => {
