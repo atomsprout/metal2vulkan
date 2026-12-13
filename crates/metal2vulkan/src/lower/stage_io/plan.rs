@@ -3461,10 +3461,14 @@ pub fn finish(cx: &mut SelectCx<'_>) -> Result<(), Error> {
 /// same exponent range), so the conversion that stores it is exact. Not to an attachment held with
 /// its channels rotated, whose output may be premultiplied in `float` (`rotated_blend_form`).
 fn half_variable(cx: &SelectCx<'_>, attachment: u32, f: Form) -> bool {
-    let leaf = cx.profile.fields().leaf;
+    let fields = cx.profile.fields();
+    let leaf = fields.leaf;
     f.float_fmt() == Some(FloatFmt::Half)
         && leaf.input_output_16bit
         && leaf.float16
+        && !fields
+            .workarounds
+            .contains(&crate::device::DriverWorkaround::HalfColorOutputsMisexported)
         && !cx.inputs.rotated_colors.contains(&attachment)
 }
 
