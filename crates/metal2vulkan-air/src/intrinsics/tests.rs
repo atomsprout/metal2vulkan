@@ -173,6 +173,29 @@ fn every_math_entry_decodes_and_checks() {
 }
 
 #[test]
+fn gles_math_names_decode() {
+    for (stem, f) in [("mad", MathFn::Fma), ("mod", MathFn::Mod)] {
+        for token in ["f32", "v4f32", "f16", "v2f16"] {
+            let AirIntrinsic::Math(m) = air(&format!("air.{stem}.{token}")) else {
+                panic!("not math");
+            };
+            assert_eq!(m.f, f);
+            assert_eq!(m.precision, Precision::Precise);
+            assert_eq!(
+                m.shape(),
+                super::math::Shape::Same(if stem == "mad" { 3 } else { 2 })
+            );
+        }
+        for token in ["i32", "s.f32", "f64", "v1f32", "f32.extra"] {
+            assert_eq!(
+                classify_self(&format!("air.{stem}.{token}")),
+                DeclClass::Unknown
+            );
+        }
+    }
+}
+
+#[test]
 fn math_domains_are_exclusive() {
     for name in [
         "air.fast_abs.s.i32",  // no fast integer functions

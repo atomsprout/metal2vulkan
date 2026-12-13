@@ -372,7 +372,8 @@ impl Buffer {
     /// row pitch, bytes past the buffer); a format with no exact Vulkan format (a 4:2:2 one among
     /// them, which plain Metal makes over a buffer), and an image the device lacks (`Unsupported`);
     /// a 2D texture of a format the device cannot copy (`NotImplemented`); a swizzle that writes
-    /// under `write_swizzle_enabled`, which Metal makes (`NotImplemented(WriteSwizzle)`). A texture
+    /// under `write_swizzle_enabled` that changes a stored channel, which Metal makes
+    /// (`NotImplemented(WriteSwizzle)`). A texture
     /// buffer of more than one level is stopped (`BufferTextureProblem::MipmapLevelCount`), as
     /// Metal's validation stops it here.
     ///

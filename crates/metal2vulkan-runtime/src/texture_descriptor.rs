@@ -18,8 +18,9 @@
 //!   off), but for one of Apple's private `writeSwizzleEnabled`
 //!   ([`TextureDescriptor::write_swizzle_enabled`]), which Metal makes from the device's, a
 //!   heap's and a buffer's creators, and whose writes go through the swizzle; the shared creator
-//!   still stops it. The runtime does not build one yet (`NotImplemented(WriteSwizzle)`); the heap
-//!   size query answers for it.
+//!   still stops it. The runtime builds it when every stored channel maps to itself, including
+//!   a depth texture whose red maps to red. Other write swizzles are `NotImplemented(WriteSwizzle)`;
+//!   the heap size query answers for them.
 //! - The texture types a pixel format takes (probe 5, every format in each 1D, 1D array, 2D, 2D
 //!   array, cube, cube array and 3D texture): a depth or stencil format no 1D or 3D type; a
 //!   compressed format no 1D type, and an ETC2, EAC or PVRTC one no 3D type either; a 4:2:2
@@ -189,7 +190,8 @@ pub struct TextureDescriptor {
     /// stores `(0.75, 0.5, 0.25, 1)`). Plain Metal makes such a texture from the device's, a
     /// heap's and a buffer's creators, and its validation stops it from
     /// `newSharedTextureWithDescriptor:` (an M4 under macOS 27.0.1 and an M3 Max under 26.7). The
-    /// runtime does not build it yet: those creators refuse it `NotImplemented(WriteSwizzle)`, and
+    /// runtime builds it only if every stored channel maps to itself; other write swizzles are
+    /// refused `NotImplemented(WriteSwizzle)`. Reads retain the swizzle, and
     /// [`Device::heap_texture_size_and_align`](crate::Device::heap_texture_size_and_align)
     /// answers its size. Without a swizzle, or without writes, it changes nothing.
     pub write_swizzle_enabled: bool,
@@ -569,7 +571,12 @@ impl TextureDescriptor {
             && effective_usage(self.usage).intersects(writes)
             && creator != Creator::SizeQuery
         {
-            return Err(Refused::NotYet(RuntimeGap::WriteSwizzle));
+            // Apple's GLES renderer enables write swizzles for depth (R, R, R, One).
+            // Views still swizzle reads; writes need no mapping if every stored channel
+            // selects itself. Other write swizzles still need an implementation.
+            if !metal2vulkan::metal::format::write_swizzle_is_identity(pf, self.swizzle) {
+                return Err(Refused::NotYet(RuntimeGap::WriteSwizzle));
+            }
         }
         let narrow = |v: u64| u32::try_from(v).map_err(|_| TextureProblem::ExtentOverflow);
         let faces = if matches!(ty, T::Cube | T::CubeArray) {

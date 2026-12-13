@@ -1683,6 +1683,7 @@ fn air_math(f: MathFn) -> Result<Fun, Error> {
         M::FMax | M::Max => Fun::Float(F::Max),
         M::Powr => Fun::Float(F::Powr),
         M::Fmod => Fun::Float(F::Fmod),
+        M::Mod => Fun::Float(F::Mod),
         M::Atan2 => Fun::Float(F::Atan2),
         M::Fma => Fun::Float(F::Fma),
         M::Mix => Fun::Float(F::Mix),

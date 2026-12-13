@@ -1638,7 +1638,8 @@ impl Device {
     /// for a memoryless texture, a format the device cannot render to); what Metal makes and the
     /// runtime does not build yet, a texture buffer of more than one level
     /// (`NotImplemented(TextureBufferLevels)`) and a swizzle that writes under
-    /// `write_swizzle_enabled` (`NotImplemented(WriteSwizzle)`), as a heap's creator refuses them
+    /// `write_swizzle_enabled` that changes a stored channel (`NotImplemented(WriteSwizzle)`),
+    /// as a heap's creator refuses them
     /// too.
     ///
     /// The descriptor's `placement` gives the texture's resource ID (`resource_ids.rs`); an ID

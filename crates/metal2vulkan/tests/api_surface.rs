@@ -913,6 +913,7 @@ surface! {
         fn explicit_imageblock_sample_length;
         fn aspects;
         fn is_depth_stencil;
+        fn write_swizzle_is_identity;
         fn sampled_type;
         fn texture_usages;
         fn image_view_type;

@@ -1117,9 +1117,22 @@ impl<'m> Cx<'m, '_> {
             a.allow(meter, site, &[&[Key::Shared]])?;
             Ok(role)
         };
+        // Apple's OpenGL ES fixed-function front end puts the default pair even on
+        // position and point size. Fragment inputs decide interpolation; this pair adds
+        // no semantics here. Other pairs and incomplete qualifiers stay refused.
+        let default_interpolation: &[Key] =
+            if a.perspective == Some(true) && a.sampling == Some(Sampling::Center) {
+                &[Key::Perspective, Key::Center]
+            } else {
+                &[]
+            };
         Ok(match n.role {
             Key::Position => {
-                a.allow(self.meter, site, &[&[Key::Invariant, Key::Shared]])?;
+                a.allow(
+                    self.meter,
+                    site,
+                    &[&[Key::Invariant, Key::Shared], default_interpolation],
+                )?;
                 OutputRole::Position {
                     invariant: a.invariant,
                 }
@@ -1139,7 +1152,10 @@ impl<'m> Cx<'m, '_> {
                 let key = kept_bytes(n.word.as_deref().unwrap_or_default(), self.meter)?;
                 OutputRole::VertexOutput(UserKey(key))
             }
-            Key::PointSize => simple(self.meter, OutputRole::PointSize)?,
+            Key::PointSize => {
+                a.allow(self.meter, site, &[&[Key::Shared], default_interpolation])?;
+                OutputRole::PointSize
+            }
             Key::ClipDistance => {
                 a.allow(
                     self.meter,

@@ -1700,6 +1700,44 @@ fn a_vertex_input_s_location_may_carry_its_user_key() {
     }
 }
 
+#[test]
+fn gles_builtin_outputs_accept_only_default_interpolation() {
+    for role in ["air.position", "air.point_size"] {
+        let output = |keys: &[&'static str]| {
+            let mut ops = vec![S(role)];
+            ops.extend(keys.iter().map(|&k| S(k)));
+            single_io("air.vertex", &[I(0), S("air.vertex_id")], Some(&ops))
+        };
+        let plain = output(&[]).unwrap();
+        for keys in [
+            &["air.perspective", "air.center"][..],
+            &["air.center", "air.perspective"],
+        ] {
+            assert_eq!(output(keys).unwrap(), plain, "{role}: {keys:?}");
+        }
+        for keys in [
+            &["air.perspective"][..],
+            &["air.center"],
+            &["air.no_perspective", "air.center"],
+            &["air.perspective", "air.centroid"],
+            &["air.perspective", "air.sample"],
+            &["air.flat"],
+            &["air.perspective", "air.center", "air.flat"],
+            &[
+                "air.perspective",
+                "air.center",
+                "air.interpolation_function",
+            ],
+        ] {
+            expect_abi(output(keys), AbiError::UnknownKey);
+        }
+        expect_abi(
+            output(&["air.perspective", "air.center", "air.center"]),
+            AbiError::BadValue,
+        );
+    }
+}
+
 /// A fragment input states its interpolation in full at every AIR version, so a sampling key
 /// without a perspective key is incomplete there and refused. `air.centroid` alone is the
 /// spelling AIR 1.6 to 2.1 write on an `air.vertex_output`
@@ -2730,6 +2768,95 @@ fn pointee_size_and_layout_checks() {
 
 // ---- Module-level lists ----
 
+#[test]
+fn gles_language_and_compile_options_decode() {
+    for (name, kind) in [
+        ("OpenGL ES GLSL", LanguageKind::OpenGlEsGlsl),
+        ("OpenGL ES Program", LanguageKind::OpenGlEsProgram),
+    ] {
+        let abi = module_with(|b| {
+            let l = node(b, &[S(name), I(1), I(0), I(0)]);
+            b.named_md("air.language_version", &[l]);
+            let d = node(b, &[S("air.compile.denorms_disable")]);
+            let n = node(b, &[S("air.compile.native_double_disable")]);
+            b.named_md("air.compile_options", &[d, n]);
+            let mark = node(b, &[I(1)]);
+            b.named_md("vphone.gles.depth_clip_zero_to_one", &[mark]);
+            b.named_md("vphone.gles.point_coord_y_flipped", &[mark]);
+        })
+        .unwrap();
+        assert_eq!(
+            abi.language,
+            Some(LanguageVersion {
+                kind,
+                version: Version {
+                    major: 1,
+                    minor: 0,
+                    patch: 0
+                },
+            })
+        );
+        assert!(abi.compile.denorms_disable);
+        assert!(abi.compile.native_double_disable);
+    }
+    expect_abi(
+        module_with(|b| {
+            let n = node(b, &[S("air.compile.native_double_disable")]);
+            b.named_md("air.compile_options", &[n, n]);
+        }),
+        AbiError::BadValue,
+    );
+    for name in ["OpenGL ES", "OpenGL ES Unknown", "Metal GLSL"] {
+        expect_abi(
+            module_with(|b| {
+                let l = node(b, &[S(name), I(1), I(0), I(0)]);
+                b.named_md("air.language_version", &[l]);
+            }),
+            AbiError::BadValue,
+        );
+    }
+    for name in ["vphone.gles", "vphone.other.mark"] {
+        expect_abi(
+            module_with(|b| {
+                let n = node(b, &[]);
+                b.named_md(name, &[n]);
+            }),
+            AbiError::UnknownKey,
+        );
+    }
+}
+
+#[test]
+fn gles_fast_math_options_apply_in_order() {
+    let decode_options = |values: &[bool]| {
+        module_with(|b| {
+            let options: Vec<_> = values
+                .iter()
+                .map(|&enabled| {
+                    node(
+                        b,
+                        &[S(if enabled {
+                            "air.compile.fast_math_enable"
+                        } else {
+                            "air.compile.fast_math_disable"
+                        })],
+                    )
+                })
+                .collect();
+            b.named_md("air.compile_options", &options);
+        })
+    };
+    for values in [&[false, true][..], &[true, false], &[false, true, false]] {
+        assert_eq!(
+            decode_options(values).unwrap().compile.fast_math,
+            values.last().copied()
+        );
+    }
+    for values in [&[false, false][..], &[true, true], &[false, true, true]] {
+        expect_abi(decode_options(values), AbiError::BadValue);
+    }
+}
+
 fn module_with(f: impl FnOnce(&mut ModuleBuilder)) -> Result<AirAbi, Error> {
     let mut b = ModuleBuilder::new();
     f(&mut b);
@@ -2765,11 +2892,14 @@ fn module_level_metadata_decodes() {
     );
     assert_eq!(
         abi.language,
-        Some(LanguageVersion(Version {
-            major: 3,
-            minor: 1,
-            patch: 0
-        }))
+        Some(LanguageVersion {
+            kind: LanguageKind::Metal,
+            version: Version {
+                major: 3,
+                minor: 1,
+                patch: 0
+            },
+        })
     );
     assert_eq!(
         abi.compile,
@@ -2777,6 +2907,7 @@ fn module_level_metadata_decodes() {
             fast_math: Some(true),
             denorms_disable: true,
             framebuffer_fetch: Some(false),
+            native_double_disable: false,
         }
     );
     assert_eq!(abi.limits.max_textures, Some(128));
@@ -2802,11 +2933,11 @@ fn closed_module_level_sets() {
         }),
         AbiError::UnknownKey,
     );
-    // Contradictory compile options.
+    // Contradictory framebuffer-fetch options remain refused.
     expect_abi(
         module_with(|b| {
-            let a = node(b, &[S("air.compile.fast_math_enable")]);
-            let c = node(b, &[S("air.compile.fast_math_disable")]);
+            let a = node(b, &[S("air.compile.framebuffer_fetch_enable")]);
+            let c = node(b, &[S("air.compile.framebuffer_fetch_disable")]);
             b.named_md("air.compile_options", &[a, c]);
         }),
         AbiError::BadValue,

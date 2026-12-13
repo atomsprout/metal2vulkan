@@ -1896,12 +1896,12 @@ pub enum RuntimeGap {
     /// runtime's texture buffers are one level over a buffer. A buffer's creator stops it, as Metal's does,
     /// and the heap size query answers Metal's size, its first level's.
     TextureBufferLevels,
-    /// A texture of `TextureDescriptor::write_swizzle_enabled` whose swizzle is not the default,
-    /// with `ShaderWrite` or `RenderTarget` usage, from the device's, a heap's or a buffer's
+    /// A texture of `TextureDescriptor::write_swizzle_enabled` whose swizzle changes a stored
+    /// channel, with `ShaderWrite` or `RenderTarget` usage, from the device's, a heap's or a buffer's
     /// creator. Metal makes it (an M4 under macOS 27.0.1 and an M3 Max under 26.7), and its
     /// writes go through the swizzle (the M4); the runtime's swizzles are its sampled views'
-    /// alone. The heap size query answers
-    /// its size.
+    /// alone. A swizzle that maps every stored channel to itself is built, since it leaves
+    /// writes unchanged (depth stores red alone). The heap size query answers its size.
     WriteSwizzle,
     /// `Texture::replace_region` or `get_bytes` of a texture whose bytes (a no-copy buffer's or
     /// heap's) are detached (`detach_backing`). Metal's CPU access reaches the pages the texture

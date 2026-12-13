@@ -49,6 +49,7 @@ options:
   --profile-name NAME      the profile to read when FILE holds more than one
   --function NAME          the kernel or vertex function (default: the library's only one)
   --fragment NAME          the fragment function of a render pipeline
+  --fragment-library FILE  read the fragment from this library (requires --fragment)
   --constant ID:TYPE:VALUE function-constant value (repeatable): ID is an index or a name, TYPE a
                            Metal data type (uint, float4, bool, half2, ...), VALUE comma-separated
                            components (decimal, true/false, or 0x raw bits)
@@ -69,8 +70,9 @@ options:
   -h, --help               show this help
 "#;
 
-/// The options that name a descriptor file, and the name of its copy in a repro bundle.
-const DESCRIPTOR_FILES: [(&str, &str); 2] = [
+/// The options that name an auxiliary input file, and its copy in a repro bundle.
+const DESCRIPTOR_FILES: [(&str, &str); 3] = [
+    ("--fragment-library", "fragment-library.air"),
     ("--stage-input", "stage-input.json"),
     ("--vertex-descriptor", "vertex-descriptor.json"),
 ];
@@ -84,6 +86,7 @@ struct Args {
     profile_name: Option<String>,
     function: Option<String>,
     fragment: Option<String>,
+    fragment_library: Option<String>,
     constants: Vec<(String, FunctionConstantValue)>,
     stage_input: Option<String>,
     vertex_descriptor: Option<String>,
@@ -96,7 +99,7 @@ struct Args {
     emit_meta: Option<String>,
     spirv_val: bool,
     /// The options a repro bundle replays: every one but `--profile` and `--emit-meta`, with each
-    /// descriptor file named as the bundle's copy of it ([`DESCRIPTOR_FILES`]).
+    /// auxiliary input file named as the bundle's copy of it ([`DESCRIPTOR_FILES`]).
     replay: Vec<String>,
 }
 
@@ -158,11 +161,15 @@ fn main() {
         .output
         .clone()
         .unwrap_or_else(|| default_output_path(&input));
-    let descriptors = [&args.stage_input, &args.vertex_descriptor]
-        .into_iter()
-        .zip(DESCRIPTOR_FILES)
-        .filter_map(|(path, (_, name))| Some((path.as_deref()?, name)))
-        .collect::<Vec<_>>();
+    let descriptors = [
+        &args.fragment_library,
+        &args.stage_input,
+        &args.vertex_descriptor,
+    ]
+    .into_iter()
+    .zip(DESCRIPTOR_FILES)
+    .filter_map(|(path, (_, name))| Some((path.as_deref()?, name)))
+    .collect::<Vec<_>>();
     let bundle = Bundle {
         original: &original,
         input: &input,
@@ -209,7 +216,18 @@ fn run(
     };
     let library =
         Library::parse(bitcode).map_err(|e| Failure::detailed("input not read", e.to_string()))?;
-    let compiled = compile(args, &device, &library)?;
+    let fragment_source;
+    let fragment_library = if let Some(path) = &args.fragment_library {
+        fragment_source =
+            fs::read(path).map_err(|e| Failure::new(format!("cannot read {path}: {e}")))?;
+        Some(
+            Library::parse(&fragment_source)
+                .map_err(|e| Failure::detailed("fragment input not read", e.to_string()))?,
+        )
+    } else {
+        None
+    };
+    let compiled = compile(args, &device, &library, fragment_library.as_ref())?;
 
     let stages = compiled.stages();
     let paths: Vec<String> = stages
@@ -265,7 +283,12 @@ fn run(
 }
 
 /// The pipeline `args` select from `library`, compiled on `device`.
-fn compile(args: &Args, device: &Device, library: &Library) -> Result<Compiled, Failure> {
+fn compile(
+    args: &Args,
+    device: &Device,
+    library: &Library,
+    fragment_library: Option<&Library>,
+) -> Result<Compiled, Failure> {
     let function = select(library, args.function.as_deref())?;
     let stage = function.info().stage;
     let render_options = args.fragment.is_some()
@@ -325,7 +348,8 @@ fn compile(args: &Args, device: &Device, library: &Library) -> Result<Compiled, 
             let vertex = with_constants(function, &constants);
             let mut descriptor = RenderPipelineDescriptor::new(StageSource::Function(vertex));
             if let Some(name) = &args.fragment {
-                let fragment = library
+                let fragment = fragment_library
+                    .unwrap_or(library)
                     .function(name)
                     .map_err(|e| Failure::detailed("no such fragment function", e.to_string()))?;
                 if fragment.info().stage != FunctionStage::Fragment {
@@ -700,6 +724,7 @@ fn parse_args(args: &[String]) -> Args {
             "--profile-name" => parsed.profile_name = Some(value()),
             "--function" => parsed.function = Some(value()),
             "--fragment" => parsed.fragment = Some(value()),
+            "--fragment-library" => parsed.fragment_library = Some(value()),
             "--constant" => {
                 let constant = value();
                 parsed
@@ -766,6 +791,9 @@ fn parse_args(args: &[String]) -> Args {
             parsed.replay.extend([arg.clone(), value]);
         }
         i += 2;
+    }
+    if parsed.fragment_library.is_some() && parsed.fragment.is_none() {
+        fail("--fragment-library requires --fragment");
     }
     let mut positional = positional.into_iter();
     parsed.input = positional.next();

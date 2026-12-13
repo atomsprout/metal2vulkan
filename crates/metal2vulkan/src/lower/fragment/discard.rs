@@ -18,6 +18,8 @@
 //!   - no tangled instruction: [`DiscardForm::Terminate`] (`OpTerminateInvocation` where the
 //!     profile has it, else `OpKill`): nothing after the site can tell it from a helper;
 //!   - otherwise demote or predication as at MSL 2.3.
+//! - **OpenGL ES**: terminate (`OpTerminateInvocation` or `OpKill`), as GLSL discard ends
+//!   the fragment; MSL helper semantics and their measured workarounds do not apply.
 //! - A module that does not state its language version cannot say which semantics apply: a discard
 //!   there is `Unsupported{Lowering(Fragment), NotImplemented}`.
 //!
@@ -87,7 +89,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::air::abi::{LanguageVersion, Version};
+use crate::air::abi::{LanguageKind, Version};
 use crate::air::canon::discard_sink::{placement, Facts, Placement};
 use crate::air::intrinsics::{AirIntrinsic, GroupScope, LlvmIntrinsic, Sync, TexOp};
 use crate::air::ir::{
@@ -588,10 +590,16 @@ pub(super) fn plan(
     if sites.is_empty() {
         return Ok(planned);
     }
-    let Some(LanguageVersion(version)) = cx.entry.language else {
+    let Some(language) = cx.entry.language else {
         return Err(not_lowered());
     };
-    let demote_semantics = version >= DEMOTE_SEMANTICS;
+    // GLSL discard ends the fragment, independently of its version. Do not apply
+    // Metal's measured helper semantics to Apple's GLES front ends.
+    if language.kind != LanguageKind::Metal {
+        planned.forms = sites.iter().map(|&s| (s, DiscardForm::Terminate)).collect();
+        return Ok(planned);
+    }
+    let demote_semantics = language.version >= DEMOTE_SEMANTICS;
     let helper = if cx.profile.fields().fragment.demote_to_helper {
         DiscardForm::Demote
     } else {

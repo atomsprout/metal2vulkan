@@ -1104,6 +1104,7 @@ enum	metal2vulkan-air::abi::DepthQualifier	#[derive(Clone, Copy, Debug, PartialE
 enum	metal2vulkan-air::abi::Filter	#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum Filter
 enum	metal2vulkan-air::abi::ImageblockKind	#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum ImageblockKind
 enum	metal2vulkan-air::abi::Interpolation	#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum Interpolation
+enum	metal2vulkan-air::abi::LanguageKind	#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)] pub enum LanguageKind
 enum	metal2vulkan-air::abi::LinkageSignatureKind	#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum LinkageSignatureKind
 enum	metal2vulkan-air::abi::MemberKind	#[derive(Clone, Debug, PartialEq, Eq, Hash)] pub enum MemberKind
 enum	metal2vulkan-air::abi::MeshFieldRole	#[derive(Clone, Debug, PartialEq, Eq, Hash)] pub enum MeshFieldRole
@@ -1612,6 +1613,7 @@ field	metal2vulkan-air::abi::BufferArg.space	pub space: AddrSpace
 field	metal2vulkan-air::abi::CompileOptions.denorms_disable	pub denorms_disable: bool
 field	metal2vulkan-air::abi::CompileOptions.fast_math	pub fast_math: Option<bool>
 field	metal2vulkan-air::abi::CompileOptions.framebuffer_fetch	pub framebuffer_fetch: Option<bool>
+field	metal2vulkan-air::abi::CompileOptions.native_double_disable	pub native_double_disable: bool
 field	metal2vulkan-air::abi::ControlPointField.gated_off	pub gated_off: bool
 field	metal2vulkan-air::abi::ControlPointField.location	pub location: Slot
 field	metal2vulkan-air::abi::ControlPointField.name	pub name: Option<DiagName>
@@ -1653,6 +1655,8 @@ field	metal2vulkan-air::abi::IndirectArg.name	pub name: Option<DiagName>
 field	metal2vulkan-air::abi::IndirectArg.ordinal	pub ordinal: u32
 field	metal2vulkan-air::abi::IndirectArg.role	pub role: ParamRole
 field	metal2vulkan-air::abi::IndirectArg.ty	pub ty: ArgTypeInfo
+field	metal2vulkan-air::abi::LanguageVersion.kind	pub kind: LanguageKind
+field	metal2vulkan-air::abi::LanguageVersion.version	pub version: Version
 field	metal2vulkan-air::abi::LinkageSignature.kind	pub kind: LinkageSignatureKind
 field	metal2vulkan-air::abi::LinkageSignature.operands	pub operands: u32
 field	metal2vulkan-air::abi::Member.array_len	pub array_len: u32
@@ -4884,6 +4888,7 @@ fn	metal2vulkan::metal::format::swizzle_over	pub fn swizzle_over(pf: PixelFormat
 fn	metal2vulkan::metal::format::texture_usages	pub fn texture_usages(pf: PixelFormat, usage: TextureUsage) -> BTreeSet<FormatUsage>
 fn	metal2vulkan::metal::format::to_rotated_image	pub fn to_rotated_image<T: Copy>(metal: [T; 4]) -> [T; 4]
 fn	metal2vulkan::metal::format::vk_format	pub fn vk_format(pf: PixelFormat, usages: &BTreeSet<FormatUsage>, profile: &DeviceProfile) -> Result<FormatMapping, Error>
+fn	metal2vulkan::metal::format::write_swizzle_is_identity	pub fn write_swizzle_is_identity(pf: PixelFormat, swizzle: crate::metal::TextureSwizzleChannels) -> bool
 fn	metal2vulkan::metal::format::writes_dropped	pub fn writes_dropped(pf: PixelFormat) -> bool
 fn	metal2vulkan::metal::format::x_channel	pub fn x_channel(pf: PixelFormat) -> bool
 fn	metal2vulkan::metal::format::ycbcr	pub fn ycbcr(pf: PixelFormat) -> bool
@@ -9481,7 +9486,7 @@ struct	metal2vulkan-air::abi::GlobalBinding	#[derive(Clone, Debug, PartialEq, Eq
 struct	metal2vulkan-air::abi::Half	#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub struct Half(pub u16)
 struct	metal2vulkan-air::abi::ImageblockArg	#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub struct ImageblockArg
 struct	metal2vulkan-air::abi::IndirectArg	#[derive(Clone, Debug, PartialEq, Eq, Hash)] pub struct IndirectArg
-struct	metal2vulkan-air::abi::LanguageVersion	#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)] pub struct LanguageVersion(pub Version)
+struct	metal2vulkan-air::abi::LanguageVersion	#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)] pub struct LanguageVersion
 struct	metal2vulkan-air::abi::LinkageSignature	#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub struct LinkageSignature
 struct	metal2vulkan-air::abi::Member	#[derive(Clone, Debug, PartialEq, Eq, Hash)] pub struct Member
 struct	metal2vulkan-air::abi::MeshField	#[derive(Clone, Debug, PartialEq, Eq, Hash)] pub struct MeshField
@@ -10431,6 +10436,9 @@ variant	metal2vulkan-air::abi::ImageblockKind::Explicit	Explicit
 variant	metal2vulkan-air::abi::ImageblockKind::Implicit	Implicit
 variant	metal2vulkan-air::abi::Interpolation::Flat	Flat
 variant	metal2vulkan-air::abi::Interpolation::Smooth	Smooth { sampling: Sampling, perspective: bool }
+variant	metal2vulkan-air::abi::LanguageKind::Metal	Metal
+variant	metal2vulkan-air::abi::LanguageKind::OpenGlEsGlsl	OpenGlEsGlsl
+variant	metal2vulkan-air::abi::LanguageKind::OpenGlEsProgram	OpenGlEsProgram
 variant	metal2vulkan-air::abi::LinkageSignatureKind::LinkedConstants	LinkedConstants
 variant	metal2vulkan-air::abi::LinkageSignatureKind::StitchingModules	StitchingModules
 variant	metal2vulkan-air::abi::MemberKind::Indirect	Indirect(IndirectArg)
@@ -11009,6 +11017,7 @@ variant	metal2vulkan-air::intrinsics::MathFn::MadSat	MadSat(Sign)
 variant	metal2vulkan-air::intrinsics::MathFn::Max	Max
 variant	metal2vulkan-air::intrinsics::MathFn::Min	Min
 variant	metal2vulkan-air::intrinsics::MathFn::Mix	Mix
+variant	metal2vulkan-air::intrinsics::MathFn::Mod	Mod
 variant	metal2vulkan-air::intrinsics::MathFn::MulHi	MulHi(Sign)
 variant	metal2vulkan-air::intrinsics::MathFn::Popcount	Popcount
 variant	metal2vulkan-air::intrinsics::MathFn::Pow	Pow

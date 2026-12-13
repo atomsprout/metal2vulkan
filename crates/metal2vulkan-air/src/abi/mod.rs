@@ -227,19 +227,41 @@ pub struct Version {
     pub patch: u32,
 }
 
-/// The Metal shading language version the module was compiled for.
+/// The front end named by `air.language_version`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct LanguageVersion(pub Version);
+pub enum LanguageKind {
+    /// Metal shading language.
+    #[default]
+    Metal,
+    /// Apple's OpenGL ES GLSL front end.
+    OpenGlEsGlsl,
+    /// Apple's OpenGL ES fixed-function front end.
+    OpenGlEsProgram,
+}
+
+/// The source language and its version, as stated by `air.language_version`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LanguageVersion {
+    /// The front end; a GLSL version is not an MSL version.
+    pub kind: LanguageKind,
+    /// The three version operands supplied by that front end.
+    pub version: Version,
+}
 
 /// `!air.compile_options`. Each option is `None` when the module does not state it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct CompileOptions {
-    /// `air.compile.fast_math_enable` / `_disable`.
+    /// `air.compile.fast_math_enable` / `_disable`. A later opposite option replaces the
+    /// earlier one; consecutive identical options are refused.
     pub fast_math: Option<bool>,
     /// `air.compile.denorms_disable`.
     pub denorms_disable: bool,
     /// `air.compile.framebuffer_fetch_enable` / `_disable`.
     pub framebuffer_fetch: Option<bool>,
+    /// `air.compile.native_double_disable`: the module was compiled for a target without a
+    /// native `double`. Apple's OpenGL ES front end states it; AIR for Metal on iOS has no
+    /// `double` either way, so nothing is lowered differently for it.
+    pub native_double_disable: bool,
 }
 
 /// The `air.max_*` module flags: the argument-table sizes the module was compiled against.

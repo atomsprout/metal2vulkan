@@ -37,7 +37,17 @@ struct Kernel {
     note: PrecisionNote,
 }
 
-const KERNELS: [Kernel; 14] = [
+const KERNELS: [Kernel; 16] = [
+    Kernel {
+        name: "gles_mod",
+        body: "  %r = tail call float @air.mod.f32(float %a, float %b)\n",
+        note: PrecisionNote::DeviceArithmetic,
+    },
+    Kernel {
+        name: "gles_mad",
+        body: "  %r = tail call float @air.mad.f32(float %a, float %b, float %c)\n",
+        note: PrecisionNote::NativeFma,
+    },
     Kernel {
         name: "native_sin",
         body: "  %r = tail call float @air.sin.f32(float %a)\n",
@@ -122,6 +132,7 @@ fn module() -> String {
         ));
     }
     s.push_str("declare float @air.sin.f32(float)\ndeclare float @air.exp.f32(float)\ndeclare float @air.atan2.f32(float, float)\ndeclare float @air.pow.f32(float, float)\ndeclare half @air.fma.f16(half, half, half)\ndeclare float @air.fmin.f32(float, float)\ndeclare float @air.dot.v2f32(<2 x float>, <2 x float>)\ndeclare float @air.fast_sqrt.f32(float)\ndeclare float @air.mix.f32(float, float, float)\ndeclare half @air.mix.f16(half, half, half)\ndeclare float @air.saturate.f32(float)\n");
+    s.push_str("declare float @air.mod.f32(float, float)\ndeclare float @air.mad.f32(float, float, float)\n");
     let refs: Vec<String> = (0..KERNELS.len()).map(|i| format!("!{}", 20 + i)).collect();
     s.push_str(&format!(
         "\n!llvm.module.flags = !{{!0}}\n!air.kernel = !{{{}}}\n!air.version = !{{!17}}\n!air.language_version = !{{!18}}\n\n",
@@ -185,6 +196,22 @@ fn interpret(bitcode: &[u8], entry: &str, p: &DeviceProfile, x: [f32; 3]) -> f32
         .unwrap_or_else(|e| panic!("{entry}: interpreter: {e}"));
     let b = &out.buffers[0];
     f32::from_le_bytes([b[12], b[13], b[14], b[15]])
+}
+
+/// GLSL mod uses floor for both signs of divisor, and mad shares the fused path.
+#[test]
+fn gles_mod_and_mad_compute_their_formulas() {
+    let Some(bc) = bitcode() else { return };
+    let p = profile("lavapipe", DevicePolicy::default()).expect("lavapipe");
+    for (x, y, want) in [
+        (-5.5, 2.0, 0.5),
+        (5.5, -2.0, -0.5),
+        (-5.5, -2.0, -1.5),
+        (5.5, 2.0, 1.5),
+    ] {
+        assert_eq!(interpret(&bc, "gles_mod", &p, [x, y, 0.0]), want);
+    }
+    assert_eq!(interpret(&bc, "gles_mad", &p, [1.5, 2.0, -0.5]), 2.5);
 }
 
 /// The functions a module defines, its entry included.

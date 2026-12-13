@@ -510,7 +510,8 @@ fn a_texture_buffer_of_levels_is_the_runtimes_gap() {
 }
 
 /// Under `write_swizzle_enabled` a swizzle takes writes and render-target usage, which Metal
-/// makes from the device's, a heap's and a buffer's creators and the runtime does not build yet;
+/// makes from the device's, a heap's and a buffer's creators. A swizzle changing stored channels
+/// remains a runtime gap;
 /// the shared creator still stops it, and the heap size query answers for it, sized with the
 /// usage Metal's texture reports.
 #[test]
@@ -564,6 +565,66 @@ fn a_write_swizzle_is_the_runtimes_gap() {
     let read = of_usage(TextureUsage::SHADER_READ, bgra, true);
     assert!(read.check(counts).is_ok());
     assert_eq!(read.image_usage(), TextureUsage::SHADER_READ);
+}
+
+#[test]
+fn write_swizzles_preserving_stored_channels_are_built() {
+    use TextureSwizzle::{Alpha, Blue, Green, One, Red, Zero};
+    let usage = TextureUsage::SHADER_READ | TextureUsage::RENDER_TARGET;
+    for (format, swizzle) in [
+        (
+            PixelFormat::Depth32Float,
+            TextureSwizzleChannels::new(Red, Red, Red, One),
+        ),
+        (
+            PixelFormat::Depth16Unorm,
+            TextureSwizzleChannels::new(Red, Zero, One, Zero),
+        ),
+        (
+            PixelFormat::R8Unorm,
+            TextureSwizzleChannels::new(Red, Red, Red, One),
+        ),
+        (
+            PixelFormat::RG8Unorm,
+            TextureSwizzleChannels::new(Red, Green, Red, One),
+        ),
+        (
+            PixelFormat::A8Unorm,
+            TextureSwizzleChannels::new(Zero, One, Zero, Alpha),
+        ),
+    ] {
+        let d = TextureDescriptor {
+            usage,
+            swizzle,
+            write_swizzle_enabled: true,
+            ..TextureDescriptor::texture_2d(format, 16, 16, false)
+        };
+        for creator in [Creator::Device, Creator::Buffer, Creator::SizeQuery] {
+            assert!(
+                d.check_made(creator, APPLE).is_ok(),
+                "{format:?} {creator:?}"
+            );
+        }
+        assert!(d.check_over_surface(APPLE).is_ok(), "{format:?}");
+        assert_eq!(d.image_usage(), usage);
+        assert_eq!(d.swizzle, swizzle); // Read mapping is retained.
+        assert_eq!(
+            d.check_shared(APPLE),
+            Err(Refused::Stops(TextureProblem::SwizzleWithWrites))
+        );
+        let bad = TextureDescriptor {
+            swizzle: if format == PixelFormat::A8Unorm {
+                TextureSwizzleChannels::new(Red, Green, Blue, One)
+            } else {
+                TextureSwizzleChannels::new(Green, Green, Blue, Alpha)
+            },
+            ..d
+        };
+        assert_eq!(
+            bad.check(APPLE),
+            Err(Refused::NotYet(RuntimeGap::WriteSwizzle))
+        );
+    }
 }
 
 fn gbar() -> TextureSwizzleChannels {

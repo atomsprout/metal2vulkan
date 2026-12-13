@@ -220,6 +220,71 @@ fn a_render_pipeline_writes_a_module_per_stage_from_its_vertex_descriptor() {
 }
 
 #[test]
+fn a_render_pipeline_reads_a_separate_fragment_library() {
+    let Some(assembler) = llvm_as() else {
+        eprintln!("SKIPPED: llvm-as not on PATH and METAL2VULKAN_LLVM_AS unset");
+        return;
+    };
+    let scratch = Scratch::new();
+    let source = scratch.join("fragment.ll");
+    let library = scratch.join("fragment.air");
+    let source_text = std::fs::read_to_string(fixture("stage_io.ll"))
+        .unwrap()
+        .replace("stage_io_fragment_primitive", "separate_fragment");
+    std::fs::write(&source, source_text).unwrap();
+    let assembled = Command::new(&assembler)
+        .arg(&source)
+        .arg("-o")
+        .arg(&library)
+        .output()
+        .unwrap();
+    assert!(assembled.status.success(), "{}", text(&assembled.stderr));
+    let input = scratch.join("vertex.air");
+    let assembled = Command::new(&assembler)
+        .arg(fixture("stage_io.ll"))
+        .arg("-o")
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert!(assembled.status.success(), "{}", text(&assembled.stderr));
+    let output = scratch.join("separate.spv");
+    let profile = profile("nvidia-rtx5080-laptop");
+    let args = [
+        input.as_os_str(),
+        output.as_os_str(),
+        os("--profile"),
+        profile.as_os_str(),
+        os("--function"),
+        os("stage_io_vertex_position"),
+        os("--fragment"),
+        os("separate_fragment"),
+        os("--fragment-library"),
+        library.as_os_str(),
+        os("--color-format"),
+        os("0:BGRA8Unorm"),
+        os("--no-spirv-val"),
+    ];
+    let result = cli(&scratch, &args, &[]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert!(text(&result.stdout).contains("PASS"));
+    assert!(scratch.join("separate.vert.spv").exists());
+    assert!(scratch.join("separate.frag.spv").exists());
+    // A failed selection must copy the separate input into the replay bundle too.
+    let mut bad = args.to_vec();
+    bad[7] = os("missing_fragment");
+    let result = cli(&scratch, &bad, &[]);
+    assert_eq!(result.status.code(), Some(2));
+    let bundle = only_bundle(&scratch.join("repros"));
+    assert_eq!(
+        std::fs::read(bundle.join("fragment-library.air")).unwrap(),
+        std::fs::read(library).unwrap()
+    );
+    assert!(std::fs::read_to_string(bundle.join("repro-command.txt"))
+        .unwrap()
+        .contains("--fragment-library fragment-library.air"));
+}
+
+#[test]
 fn a_refusal_is_a_fallback_with_a_repro_bundle_and_no_output() {
     let scratch = Scratch::new();
     let input = fixture("ob3_stage_input.air");
@@ -292,6 +357,14 @@ fn usage_errors_are_fallbacks_without_a_bundle() {
     let scratch = Scratch::new();
     let input = fixture("ob3_texture_array.air");
     for (args, says) in [
+        (
+            vec![
+                input.as_os_str(),
+                os("--fragment-library"),
+                input.as_os_str(),
+            ],
+            "--fragment-library requires --fragment",
+        ),
         (
             vec![input.as_os_str()],
             "crates/metal2vulkan-validation/profiles",

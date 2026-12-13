@@ -114,10 +114,13 @@ pub enum MathFn {
     Powr,
     /// `air.fmod`: `x - y * trunc(x / y)`.
     Fmod,
+    /// Apple GLES GLSL `x - y * floor(x / y)` on device arithmetic, unlike C `fmod`.
+    Mod,
     /// `air.atan2`: the arc tangent of `y / x` (operands `y`, `x`) by quadrant, in radians.
     Atan2,
     // Float, three operands.
-    /// `air.fma`: `a * b + c`, rounded once.
+    /// `air.fma`: `a * b + c`, rounded once. Also Apple GLES `air.mad`, for which
+    /// GLSL permits fused or unfused evaluation; we choose the existing fused path.
     Fma,
     /// `air.mix`: `x + (y - x) * a`.
     Mix,
@@ -286,8 +289,10 @@ pub(super) const TABLE: &[(&str, Domain, Shape)] = {
         ("pow", F(M::Pow), Same(2)),
         ("powr", F(M::Powr), Same(2)),
         ("fmod", F(M::Fmod), Same(2)),
+        ("mod", F(M::Mod), Same(2)),
         ("atan2", F(M::Atan2), Same(2)),
         ("fma", F(M::Fma), Same(3)),
+        ("mad", F(M::Fma), Same(3)),
         ("mix", F(M::Mix), Same(3)),
         ("clamp", F(M::Clamp), Same(3)),
         ("fmin3", F(M::FMin3), Same(3)),

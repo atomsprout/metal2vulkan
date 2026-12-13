@@ -5,9 +5,9 @@ use super::md::{abi_error, diag, kept_bytes, kept_diag, node_ops, tok, Ops, Site
 use super::sampler::decode_global;
 use super::structs::Structs;
 use super::{
-    AirAbi, Builtin, CompileOptions, EntryPoint, FunctionConstantDecl, LanguageVersion,
-    LinkageSignature, LinkageSignatureKind, ModuleLimits, ParamRole, PatchInfo, PatchKind, Stage,
-    StaticSampler, Version, VisibleFunctionRef, VisibleSymbol, VisibleTarget,
+    AirAbi, Builtin, CompileOptions, EntryPoint, FunctionConstantDecl, LanguageKind,
+    LanguageVersion, LinkageSignature, LinkageSignatureKind, ModuleLimits, ParamRole, PatchInfo,
+    PatchKind, Stage, StaticSampler, Version, VisibleFunctionRef, VisibleSymbol, VisibleTarget,
 };
 use crate::bitcode::PointeeTable;
 use crate::budget::Meter;
@@ -84,6 +84,11 @@ pub(super) fn decode(
     for named in m.named_md() {
         meter.tick(1)?;
         let name = m.symbols().get(named.name).unwrap_or_default();
+        // The guest compiler plug-in marks GLES rewrites already present in the AIR.
+        // These marks prevent repeat rewrites there and have no host semantics.
+        if name.starts_with(b"vphone.gles.") {
+            continue;
+        }
         let kind = NAMED
             .iter()
             .find(|(s, _)| s.as_bytes() == name)
@@ -126,14 +131,21 @@ pub(super) fn decode(
             Named::Version => abi.air_version = Some(version(m, single(ops, &site)?, &site)?),
             Named::LanguageVersion => {
                 let mut n = Ops::node(m, single(ops, &site)?, site.clone())?;
-                if n.string(Some("air.language_version"))? != b"Metal" {
-                    return Err(site.err(AbiError::BadValue, Some("air.language_version")));
-                }
-                abi.language = Some(LanguageVersion(Version {
-                    major: n.u32(None)?,
-                    minor: n.u32(None)?,
-                    patch: n.u32(None)?,
-                }));
+                // Apple's GLES front ends emit AIR too; keep their versions distinct from MSL.
+                let kind = match n.string(Some("air.language_version"))? {
+                    b"Metal" => LanguageKind::Metal,
+                    b"OpenGL ES GLSL" => LanguageKind::OpenGlEsGlsl,
+                    b"OpenGL ES Program" => LanguageKind::OpenGlEsProgram,
+                    _ => return Err(site.err(AbiError::BadValue, Some("air.language_version"))),
+                };
+                abi.language = Some(LanguageVersion {
+                    kind,
+                    version: Version {
+                        major: n.u32(None)?,
+                        minor: n.u32(None)?,
+                        patch: n.u32(None)?,
+                    },
+                });
                 n.finish()?;
             }
             Named::CompileOptions => abi.compile = compile_options(m, ops, &site, cx.meter)?,
@@ -337,6 +349,17 @@ fn compile_options(
         let option = n.string(key)?;
         n.finish()?;
         let (slot, value) = match option {
+            // Apple's OpenGL ES fixed-function front end (language "OpenGL ES Program") states
+            // `fast_math_disable` and then `fast_math_enable` in one list. The list is applied
+            // in order, so the later one stands; consecutive repeats stay refused.
+            b"air.compile.fast_math_enable" if c.fast_math == Some(false) => {
+                c.fast_math = Some(true);
+                continue;
+            }
+            b"air.compile.fast_math_disable" if c.fast_math == Some(true) => {
+                c.fast_math = Some(false);
+                continue;
+            }
             b"air.compile.fast_math_enable" => (&mut c.fast_math, true),
             b"air.compile.fast_math_disable" => (&mut c.fast_math, false),
             b"air.compile.framebuffer_fetch_enable" => (&mut c.framebuffer_fetch, true),
@@ -346,6 +369,12 @@ fn compile_options(
                 continue;
             }
             b"air.compile.denorms_disable" => return Err(site.err(AbiError::BadValue, key)),
+            // Apple's OpenGL ES front end (GLSL to AIR) states it on every module.
+            b"air.compile.native_double_disable" if !c.native_double_disable => {
+                c.native_double_disable = true;
+                continue;
+            }
+            b"air.compile.native_double_disable" => return Err(site.err(AbiError::BadValue, key)),
             _ => return Err(site.err(AbiError::UnknownKey, key)),
         };
         if slot.replace(value).is_some() {

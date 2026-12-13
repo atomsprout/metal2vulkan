@@ -2713,6 +2713,32 @@ pub(crate) fn channels(pf: PixelFormat) -> Option<[bool; 4]> {
     Some([color >= 1, color >= 2, color >= 3, alpha])
 }
 
+/// Whether Metal's `writeSwizzleEnabled` leaves every stored channel unchanged.
+/// Depth and stencil values use red; color formats use their logical channels, including
+/// alpha-only formats. Unknown channel layouts conservatively return false.
+pub fn write_swizzle_is_identity(
+    pf: PixelFormat,
+    swizzle: crate::metal::TextureSwizzleChannels,
+) -> bool {
+    use crate::metal::TextureSwizzle as S;
+    let stored = if is_depth_stencil(pf) {
+        Some([true, false, false, false])
+    } else {
+        channels(pf)
+    };
+    stored.is_some_and(|stored| {
+        stored
+            .into_iter()
+            .zip([
+                (swizzle.red, S::Red),
+                (swizzle.green, S::Green),
+                (swizzle.blue, S::Blue),
+                (swizzle.alpha, S::Alpha),
+            ])
+            .all(|(present, (source, identity))| !present || source == identity)
+    })
+}
+
 /// The non-storage format usages a texture created with Metal `usage` needs: `ShaderRead` →
 /// sampled image; `RenderTarget` → color or depth/stencil attachment. Shader writes and atomics go
 /// through [`storage_image_choice`], and filtering is checked against the sampler at plan time.

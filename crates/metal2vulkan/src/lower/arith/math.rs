@@ -779,6 +779,8 @@ pub enum FloatFn {
     /// Metal's precise `fmod`: exact (Table 8.1), `fmod(x, ±inf) = x`. On `float` and `half` its
     /// routine, but where the device's `OpFRem` is Metal's `fmod` ([`libm::Fun::device_answers`]).
     Fmod,
+    /// Apple GLES GLSL `mod`: `x - y * floor(x / y)` on device arithmetic.
+    Mod,
     /// `dot`: the device's `OpDot`.
     Dot,
     // Device precision (`PrecisionNote::DeviceTranscendentals`).
@@ -941,6 +943,7 @@ impl FloatFn {
             | F::MaxNum
             | F::Ldexp
             | F::Fmod
+            | F::Mod
             | F::Dot
             | F::Powr
             | F::FastPowr
@@ -964,7 +967,7 @@ impl FloatFn {
     pub fn precision(self) -> FloatPrecision {
         use FloatFn as F;
         match self {
-            F::Sqrt | F::Fma | F::Fmod | F::Dot => FloatPrecision::DeviceArithmetic,
+            F::Sqrt | F::Fma | F::Fmod | F::Mod | F::Dot => FloatPrecision::DeviceArithmetic,
             F::Rsqrt
             | F::FastRsqrt
             | F::FastSqrt
@@ -1155,9 +1158,12 @@ impl FloatFn {
 
     /// Whether the function divides by a device division besides its [`FloatFn::precision`]
     /// class (`PrecisionNote::DeviceArithmetic`): `fast_atan2`'s `y / x` (the device's division)
-    /// and `fast::tanpi`'s quotient where the device's functions are Metal's.
+    /// and `fast::tanpi`'s quotient where the device's functions are Metal's, and GLSL `mod`.
     pub fn divides(self) -> bool {
-        matches!(self, FloatFn::FastAtan2 { .. } | FloatFn::FastTanPi)
+        matches!(
+            self,
+            FloatFn::FastAtan2 { .. } | FloatFn::FastTanPi | FloatFn::Mod
+        )
     }
 
     /// Whether the function is lowered on 64-bit floats: `GLSL.std.450` offers the
@@ -1264,6 +1270,7 @@ impl FloatFn {
             _ if self.closed_on_narrow() => 0,
             FloatFn::Mix => 3,
             FloatFn::MulAdd => 2,
+            FloatFn::Mod => 3,
             _ => 1,
         };
         base + roundings * narrow::round_words(f)
@@ -1415,6 +1422,18 @@ fn float_fn_core(
                 Some(r) if libm::uses(op, f).contains(&libm::Fun::Fmod) => Ok(r),
                 _ => bin(fb, BinOp::FRem, a, y),
             }
+        }
+        F::Mod => {
+            // Apple's GLES front end emits floor-based GLSL mod. Each step uses the
+            // existing device operations and rounds narrow forms before the next step.
+            let y = arg(args, 1)?;
+            let q = bin(fb, BinOp::FDiv, a, y)?;
+            let q = narrow::round(fb, f, q)?;
+            let q = glsl(fb, GlslOp::Floor, &[q])?;
+            let p = bin(fb, BinOp::FMul, y, q)?;
+            let p = narrow::round(fb, f, p)?;
+            let r = bin(fb, BinOp::FSub, a, p)?;
+            narrow::round(fb, f, r)
         }
         F::Dot => bin(fb, BinOp::Dot, a, arg(args, 1)?),
         F::Rsqrt => g1(fb, GlslOp::InverseSqrt),

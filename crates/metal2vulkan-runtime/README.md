@@ -1,5 +1,11 @@
 # metal2vulkan-runtime
 
+Private `writeSwizzleEnabled` textures are built when the swizzle maps every stored channel to
+itself. This includes `Depth32Float` with `(Red, Red, Red, One)` from Apple's GLES renderer:
+only red/depth is stored. Reads keep the requested swizzle. Swizzles changing stored channels
+remain `NotImplemented(WriteSwizzle)`, and the shared-texture creator still refuses write swizzles.
+
+
 The Metal API on Vulkan. A program calls it the way it calls Apple's Metal (a device, command
 queues, command buffers, the encoders, buffers, textures, heaps, pipeline states, events), and the
 runtime runs the work on a Vulkan device through [`ash`](https://crates.io/crates/ash). It

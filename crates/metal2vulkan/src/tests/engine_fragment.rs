@@ -401,6 +401,27 @@ fn a_discard_without_a_language_version_is_refused() {
     );
 }
 
+/// GLES discard terminates even where a derivative or loop follows the site.
+#[test]
+fn gles_discard_terminates_independently_of_msl_versions() {
+    let text =
+        std::fs::read_to_string(engine_dir().join("fragment_discard_msl22.ll")).expect("fixture");
+    let scratch = Scratch::new("m2v-gles-discard");
+    let p = profile("lavapipe", DevicePolicy::default()).expect("lavapipe");
+    for language in ["OpenGL ES GLSL", "OpenGL ES Program"] {
+        let text = text.replace(
+            "!\"Metal\", i32 2, i32 2, i32 0",
+            &format!("!\"{language}\", i32 4, i32 0, i32 0"),
+        );
+        let path = scratch.path().join("gles.ll");
+        std::fs::write(&path, text).expect("write");
+        let Some(bc) = assemble(&path) else { return };
+        for entry in ["discard_terminate", "discard_derivative", "discard_loop"] {
+            check_form(&bc, entry, "lavapipe", &p, DiscardForm::Terminate);
+        }
+    }
+}
+
 /// The input attachments `a` declares, by color index, each an `INPUT_ATTACHMENT` descriptor.
 fn attachments(a: &crate::library::FunctionArtifact) -> Vec<u32> {
     a.interface

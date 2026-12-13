@@ -385,6 +385,24 @@ bytes. FAST-PATHS.md's costs and known gaps state what this costs and differs fr
 
 ## 2. A library
 
+The AIR ABI retains the source language (`Metal`, `OpenGL ES GLSL` or `OpenGL ES Program`)
+and its version separately. Apple's GLES `air.mad` uses the existing fused multiply-add path;
+GLSL permits fused or unfused evaluation. Its `air.mod` uses `x - y * floor(x / y)` on device
+arithmetic, with its division and arithmetic precision recorded. GLES discard terminates the
+fragment rather than applying MSL's helper semantics. This does not establish rendering
+correctness for arbitrary GLES shaders.
+
+The fixed-function GLES front end states opposite fast-math compile options in order; the
+later option replaces the earlier one, while consecutive identical options remain refused.
+Its perspective/center pair on vertex position and point-size outputs is accepted as the
+default: interpolation is decided by fragment inputs. Other interpolation forms on those
+builtins remain refused. User varyings also accept the older Metal AIR output qualifiers
+already measured by the ABI tests.
+
+For the command-line tool, `--fragment-library FILE` selects a separate metallib or AIR bitcode
+library for the function named by `--fragment`; the vertex stays in the positional input library.
+
+
 `Library::parse` takes a metallib, a bitcode wrapper or a raw AIR module; `Library::from_air`
 takes the last two. LLVM text is not an input: assemble `.ll` with `llvm-as` first. Listing
 functions decodes nothing.
