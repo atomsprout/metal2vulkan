@@ -1251,17 +1251,11 @@ pub(crate) fn enable_set(description: &DeviceDescription, options: &DeviceOption
 fn withhold_by_name(set: &mut EnableSet, description: &DeviceDescription) {
     const AMD: u32 = 0x1002;
     let asked = std::env::var("VPHONE_VK_WITHHOLD").ok();
-    let family = asked.is_none()
-        && description.vendor_id == AMD
-        && description.device_id & 0xff00 == 0x7500;
+    let family =
+        asked.is_none() && description.vendor_id == AMD && description.device_id & 0xff00 == 0x7500;
     let named: Vec<String> = match family {
         true => vec!["dynamicrenderinglocalread".to_owned()],
-        false => asked
-            .unwrap_or_default()
-            .split(|c: char| c == ',' || c.is_whitespace())
-            .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case("none"))
-            .map(str::to_ascii_lowercase)
-            .collect(),
+        false => withhold_names(&asked.unwrap_or_default()),
     };
     let is_named = |name: String| named.contains(&name.to_ascii_lowercase());
     let mut withheld = Vec::new();
@@ -1412,14 +1406,52 @@ unsafe fn host_image_copy_supported(
     host.host_image_copy == vk::TRUE
 }
 
+/// The names `VPHONE_VK_WITHHOLD` holds, in lower case: separated by commas or whitespace, with
+/// `none` (the word for nothing withheld) and empty names left out.
+fn withhold_names(asked: &str) -> Vec<String> {
+    asked
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case("none"))
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+
+/// Whether `VPHONE_VK_WITHHOLD` names `enable`, one of the runtime's own needs outside the
+/// vocabulary ([`withhold_by_name`] withholds the vocabulary's own features and extensions, which
+/// the `device enables` line prints). Named, the runtime is made as on a device without it: a way
+/// to find out whether a driver's handling of that need is what breaks a phone, on a machine
+/// nobody can debug on. The names are read once, and each withheld need says so on stderr once.
+fn withheld_by_name(enable: &str) -> bool {
+    static NAMED: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    let named = NAMED
+        .get_or_init(|| withhold_names(&std::env::var("VPHONE_VK_WITHHOLD").unwrap_or_default()));
+    named
+        .iter()
+        .any(|name| name == &enable.to_ascii_lowercase())
+}
+
 /// Whether a device that lists `listed` links its render pipelines from graphics pipeline
 /// libraries: it lists `VK_EXT_graphics_pipeline_library` and `VK_KHR_pipeline_library`, which it
-/// requires, and `supported` (asked only then) says it has the feature, links fast and takes each
-/// library's interpolation decorations independently.
+/// requires, `supported` (asked only then) says it has the feature, links fast and takes each
+/// library's interpolation decorations independently, and `VPHONE_VK_WITHHOLD` does not name
+/// `GraphicsPipelineLibrary`. Withheld, every render pipeline is made whole instead: slower, and
+/// the shader compiler of AMD's Windows driver faults while linking one on an RX 9000 card
+/// (atomsprout/vphone-windows issue 12, December 2026).
 pub(crate) fn graphics_pipeline_library(
     listed: &BTreeSet<CString>,
     supported: impl FnOnce() -> bool,
 ) -> bool {
+    if withheld_by_name("GraphicsPipelineLibrary") {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            eprintln!(
+                "metal2vulkan: the device is made without GraphicsPipelineLibrary \
+                 (VPHONE_VK_WITHHOLD): its render pipelines are made whole, not linked from \
+                 libraries"
+            );
+        });
+        return false;
+    }
     crate::enables::GRAPHICS_PIPELINE_LIBRARY
         .iter()
         .all(|name| listed.contains(*name))
@@ -2396,12 +2428,35 @@ impl Device {
 
 #[cfg(test)]
 mod tests {
-    use super::{deliver, MessageSink};
+    use super::{deliver, withhold_names, MessageSink};
     use ash::vk;
     use metal2vulkan::device::{DriverDiagnostic, DriverFact};
     use metal2vulkan::vk::{DynamicState as D, PrimitiveTopology as T};
     use std::ffi::CString;
     use std::sync::{Arc, Mutex};
+
+    /// `VPHONE_VK_WITHHOLD` holds names separated by commas or whitespace, in any case; `none`,
+    /// the word for nothing withheld, and empty names are not names. The same list names the
+    /// vocabulary's features and extensions (`withhold_by_name`) and the runtime's own needs
+    /// outside it, such as `GraphicsPipelineLibrary` (`withheld_by_name`).
+    #[test]
+    fn the_withhold_variable_names_in_any_case_by_comma_or_space() {
+        assert_eq!(withhold_names(""), Vec::<String>::new());
+        assert_eq!(withhold_names("none"), Vec::<String>::new());
+        assert_eq!(withhold_names("NONE"), Vec::<String>::new());
+        assert_eq!(
+            withhold_names("GraphicsPipelineLibrary"),
+            vec!["graphicspipelinelibrary".to_owned()]
+        );
+        assert_eq!(
+            withhold_names("DynamicRenderingLocalRead, SubgroupSizeControl\tComputeFullSubgroups"),
+            vec![
+                "dynamicrenderinglocalread".to_owned(),
+                "subgroupsizecontrol".to_owned(),
+                "computefullsubgroups".to_owned(),
+            ]
+        );
+    }
 
     /// The callback withholds a diagnostic the thread's current call is measured to report
     /// (MoltenVK 1.4.1's warning of a pipeline whose restart is dynamic), and counts it, inside
