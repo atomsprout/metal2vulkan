@@ -339,6 +339,7 @@ impl Device {
             dma_buf_images,
             memory_fd,
             semaphore_fd,
+            device_fault: false,
             calibration: gpu_time::Extension::among(&raw.device_extensions.into_iter().collect()),
             gpu_times_from_host: raw.gpu_times_from_host,
             mac_class: raw.mac_class,

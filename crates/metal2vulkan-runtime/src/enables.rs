@@ -492,6 +492,9 @@ pub(super) enum Structure {
     /// `VkPhysicalDevicePageableDeviceLocalMemoryFeaturesEXT`, outside the vocabulary: linked
     /// only by [`Enables::enable_pageable_device_local_memory`].
     PageableDeviceLocalMemory,
+    /// `VkPhysicalDeviceFaultFeaturesEXT`, outside the vocabulary: linked only by
+    /// [`Enables::enable_device_fault`].
+    DeviceFault,
 }
 
 /// Vulkan 1.4.
@@ -572,7 +575,8 @@ impl Structure {
             | Structure::InternalCacheControl
             | Structure::GraphicsPipelineLibrary
             | Structure::Ycbcr2Plane444
-            | Structure::PageableDeviceLocalMemory => None,
+            | Structure::PageableDeviceLocalMemory
+            | Structure::DeviceFault => None,
         }
     }
 
@@ -634,7 +638,8 @@ impl Structure {
             | Structure::InternalCacheControl
             | Structure::GraphicsPipelineLibrary
             | Structure::Ycbcr2Plane444
-            | Structure::PageableDeviceLocalMemory => &[],
+            | Structure::PageableDeviceLocalMemory
+            | Structure::DeviceFault => &[],
         }
     }
 }
@@ -702,6 +707,7 @@ struct FeatureChain {
     graphics_pipeline_library: vk::PhysicalDeviceGraphicsPipelineLibraryFeaturesEXT<'static>,
     ycbcr_2plane_444: vk::PhysicalDeviceYcbcr2Plane444FormatsFeaturesEXT<'static>,
     pageable_device_local_memory: vk::PhysicalDevicePageableDeviceLocalMemoryFeaturesEXT<'static>,
+    device_fault: vk::PhysicalDeviceFaultFeaturesEXT<'static>,
 }
 
 /// One `VkBool32` member of a [`FeatureChain`] structure, named by the vocabulary.
@@ -1272,7 +1278,8 @@ macro_rules! link_extensions {
             InternalCacheControl => internal_cache_control,
             GraphicsPipelineLibrary => graphics_pipeline_library,
             Ycbcr2Plane444 => ycbcr_2plane_444,
-            PageableDeviceLocalMemory => pageable_device_local_memory
+            PageableDeviceLocalMemory => pageable_device_local_memory,
+            DeviceFault => device_fault
         )
     };
     (@ $info:ident, $chain:ident, $linked:ident; $($variant:ident => $field:ident),*) => {
@@ -1393,6 +1400,16 @@ impl Enables {
         for name in PAGEABLE_DEVICE_LOCAL_MEMORY {
             self.push_name(name.to_owned());
         }
+    }
+
+    /// Enables `VK_EXT_device_fault` and its `deviceFault`, the runtime's own need outside the
+    /// vocabulary: at a device loss, the driver's report of the fault is read once and written
+    /// to stderr (`device_fault.rs`), on a device that lists the extension and has the feature.
+    /// It changes no work: nothing is read but at a loss.
+    pub(super) fn enable_device_fault(&mut self) {
+        self.chain.device_fault.device_fault = vk::TRUE;
+        self.linked.insert(Structure::DeviceFault);
+        self.push_name(ash::ext::device_fault::NAME.to_owned());
     }
 
     /// Enables the portability subset's `imageViewFormatReinterpretation`, the runtime's own need

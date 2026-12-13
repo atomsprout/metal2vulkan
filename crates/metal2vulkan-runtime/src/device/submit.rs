@@ -411,7 +411,7 @@ impl Device {
     /// The error of a failed submission or wait, recording a lost device.
     pub(crate) fn failed(&self, error: vk::Result) -> Error {
         if error == vk::Result::ERROR_DEVICE_LOST {
-            self.mark_lost();
+            self.lost_by_driver();
         }
         vulkan(error)
     }

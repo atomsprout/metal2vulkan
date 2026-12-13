@@ -1214,7 +1214,7 @@ pub(crate) fn seen<E>(
 fn failure(device: &Device, error: vk::Result) -> CommandBufferError {
     match error {
         vk::Result::ERROR_DEVICE_LOST => {
-            device.mark_lost();
+            device.lost_by_driver();
             // A batch held for an event may now be refused.
             device.shared().scheduler.wake();
             CommandBufferError::DeviceLost

@@ -1573,6 +1573,28 @@ unsafe fn pageable_device_local_memory_supported(
     pageable.pageable_device_local_memory == vk::TRUE
 }
 
+/// Whether a device that lists `listed` enables `VK_EXT_device_fault` and its `deviceFault`: it
+/// lists the extension, has the feature (`supported`, asked only then), and `VPHONE_VK_WITHHOLD`
+/// does not name `DeviceFault`. A device without it is made as before; its loss says only that
+/// the driver gave no report.
+pub(crate) fn device_fault(listed: &BTreeSet<CString>, supported: impl FnOnce() -> bool) -> bool {
+    listed.contains(ash::ext::device_fault::NAME) && !withheld_by_name("DeviceFault") && supported()
+}
+
+/// Whether `physical` has `deviceFault`.
+///
+/// # Safety
+///
+/// `physical` was enumerated from `instance`, made at Vulkan 1.1 or later, and lists
+/// `VK_EXT_device_fault`.
+unsafe fn device_fault_supported(instance: &ash::Instance, physical: vk::PhysicalDevice) -> bool {
+    let mut fault = vk::PhysicalDeviceFaultFeaturesEXT::default();
+    let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut fault);
+    // SAFETY: the caller's contract; the chain lives for the call.
+    unsafe { instance.get_physical_device_features2(physical, &mut features) };
+    fault.device_fault == vk::TRUE
+}
+
 /// Whether a device of version `api` (its own, capped by the instance's) that lists `listed`
 /// enables `VK_NV_linear_color_attachment` and its `linearColorAttachment`: it lists the
 /// extension and has what it requires, `VK_KHR_format_feature_flags2` or Vulkan 1.3, where that
@@ -1927,6 +1949,16 @@ fn create_on(
     if pageable {
         enables.enable_pageable_device_local_memory();
     }
+    // The runtime's own need, outside the vocabulary, where listed with its feature: a device
+    // loss writes the driver's report of the fault to stderr (`device_fault.rs`). Never required.
+    let device_fault = device_fault(&listed, || {
+        // SAFETY: `physical` was enumerated from the instance, made at Vulkan 1.2, and lists the
+        // extension.
+        unsafe { device_fault_supported(&instance.raw, physical) }
+    });
+    if device_fault {
+        enables.enable_device_fault();
+    }
     // The runtime's own need, outside the vocabulary: the device's pipelines are cached in the
     // shader cache's records alone, the driver's internal cache off where it allows; else the
     // device says once that the driver keeps it.
@@ -2036,6 +2068,7 @@ fn create_on(
         dma_buf_images: dma_buf_images.is_some(),
         memory_fd: memory_fd.is_some(),
         semaphore_fd: semaphore_fd.is_some(),
+        device_fault,
         sparse_features,
         memory_reads,
         owned: true,

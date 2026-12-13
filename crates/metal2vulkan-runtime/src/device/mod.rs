@@ -543,6 +543,9 @@ pub(super) struct DeviceShared {
     /// host to and from images in `GENERAL`: a new `Shared` or `Managed` texture's image is
     /// moved and zeroed on the host, and its CPU copies run there (`texture/host_copy.rs`).
     pub(super) host_copies: Option<ash::ext::host_image_copy::DeviceFn>,
+    /// The reader of the driver's fault report, where the device enabled `VK_EXT_device_fault`
+    /// (`device_fault.rs`): read once, at the device's first loss a Vulkan call returned.
+    pub(super) fault_reader: Option<crate::device_fault::Reader>,
     /// What it has of sparse binding and residency (`sparse/device.rs`).
     pub(super) sparse: SparseDevice,
     /// The command pools and descriptor pools command buffers that completed gave back, for the
@@ -1173,6 +1176,21 @@ impl Device {
         self.0.lost.store(true, Ordering::Release);
     }
 
+    /// Record that a Vulkan call on the device returned `VK_ERROR_DEVICE_LOST`, and where this
+    /// first marks the device lost, write the driver's report of the fault to stderr
+    /// (`device_fault.rs`). `vkGetDeviceFaultInfoEXT` asks for a lost device: a loss the runtime
+    /// says of a device already marked lost (by the relay, or a host import that could not come
+    /// back) reads nothing.
+    pub(super) fn lost_by_driver(&self) {
+        if !self.0.lost.swap(true, Ordering::AcqRel) {
+            crate::device_fault::report(
+                self.0.fault_reader.as_ref(),
+                self.0.vk().handle(),
+                self.name(),
+            );
+        }
+    }
+
     /// Wait for the work submitted to each of the device's queues to end, each queue under its
     /// lock, the waits one section of the exit guard: what a completion turn does after a
     /// failed wait, before that wait's command buffers let go of what they used
@@ -1354,6 +1372,9 @@ pub(super) struct Parts {
     /// It enables `VK_KHR_external_semaphore_fd` (`create.rs`'s `semaphore_fd_name`; `adopt.rs`,
     /// where the consumer lists it), outside `enabled`'s vocabulary (`exported_semaphore.rs`).
     pub(super) semaphore_fd: bool,
+    /// It enables `VK_EXT_device_fault` and its `deviceFault` (`create.rs`'s `device_fault`;
+    /// never on an adopted device), outside `enabled`'s vocabulary (`device_fault.rs`).
+    pub(super) device_fault: bool,
     /// The sparse members of the core features it enables, outside `enabled`'s vocabulary
     /// (`sparse/device.rs`).
     pub(super) sparse_features: vk::PhysicalDeviceFeatures,
@@ -1416,6 +1437,7 @@ impl Device {
             semaphore_fd,
             #[cfg(not(unix))]
                 semaphore_fd: _,
+            device_fault,
             sparse_features,
             memory_reads,
             owned,
@@ -1882,6 +1904,27 @@ impl Device {
             // back.
             unsafe { loader_word.restored(|| ash::ext::host_image_copy::DeviceFn::load(load)) }
         });
+        // The fault report's function, where the device enabled `VK_EXT_device_fault`.
+        let fault_reader = device_fault
+            .then(|| {
+                // SAFETY: the device is live and enabled the extension; the loader serves
+                // `vkGetDeviceProcAddr` once the word is put back.
+                let function = unsafe {
+                    loader_word.restored(|| {
+                        instance
+                            .raw
+                            .get_device_proc_addr(raw.handle(), c"vkGetDeviceFaultInfoEXT".as_ptr())
+                    })
+                }?;
+                // SAFETY: the function the loader served by that name has its signature.
+                Some(crate::device_fault::Reader::new(unsafe {
+                    std::mem::transmute::<
+                        unsafe extern "system" fn(),
+                        vk::PFN_vkGetDeviceFaultInfoEXT,
+                    >(function)
+                }))
+            })
+            .flatten();
         // The mesh draw commands, which exist where `meshShader` is enabled (it needs
         // `VK_EXT_mesh_shader`).
         let mesh_draws = if enabled
@@ -2161,6 +2204,7 @@ impl Device {
             generated_commands,
             host_image_copy,
             host_copies,
+            fault_reader,
             sparse,
             spares: Spares::default(),
             live_binds: Default::default(),

@@ -78,6 +78,7 @@ mod derived;
 mod descriptor_arena;
 mod detach;
 mod device;
+mod device_fault;
 mod dirty_pages;
 mod dispatch_execute;
 #[cfg(unix)]
