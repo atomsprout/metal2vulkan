@@ -632,7 +632,7 @@ impl ClassPages {
 /// A no-copy buffer of `length` bytes over anonymous pages mapped for it, imported by their
 /// pointer, which its keep-alive unmaps ([`Anonymous`]). `None` where the device makes none, or
 /// does not import the pointer (dma-bufs, or a copied host buffer, `copied.rs`).
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn pointer_pages(device: &Device, length: u64) -> Option<ClassPages> {
     let start = map_anonymous(length)?;
     let pages: crate::KeepAlive = Box::new(Anonymous { start, length });
@@ -650,7 +650,7 @@ fn pointer_pages(device: &Device, length: u64) -> Option<ClassPages> {
 /// keep-alive, not a deallocator, so the buffer's release runs at Metal's moment and waits for no
 /// batch submitted before it (`HostPages`'s release), and `pages` goes once the import is freed
 /// (`KeepAlive`). `None` where the device refuses the buffer, `pages` dropped with the refusal.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn no_copy_kept(
     device: &Device,
     memory: HostMemory,
@@ -668,17 +668,17 @@ fn no_copy_kept(
 }
 
 /// Anonymous pages [`map_anonymous`] mapped, unmapped as this goes: a check buffer's keep-alive.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 struct Anonymous {
     start: NonNull<u8>,
     length: u64,
 }
 
 // SAFETY: the mapping is this value's alone to unmap, from any thread, once nothing uses it.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 unsafe impl Send for Anonymous {}
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 impl Drop for Anonymous {
     fn drop(&mut self) {
         unmap(self.start, self.length);
@@ -712,8 +712,37 @@ fn unmap(pointer: NonNull<u8>, length: u64) {
     unsafe { libc::munmap(pointer.as_ptr().cast(), length as usize) };
 }
 
+/// Anonymous private pages of `length` bytes, readable and writable, read as zero.
+#[cfg(windows)]
+fn map_anonymous(length: u64) -> Option<NonNull<u8>> {
+    use windows_sys::Win32::System::Memory::{
+        VirtualAlloc, MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE,
+    };
+
+    let length = usize::try_from(length).ok()?;
+    // SAFETY: a new private allocation, at an address the system chooses.
+    let mapped = unsafe {
+        VirtualAlloc(
+            std::ptr::null_mut(),
+            length,
+            MEM_COMMIT | MEM_RESERVE,
+            PAGE_READWRITE,
+        )
+    };
+    NonNull::new(mapped.cast())
+}
+
+/// Release the allocation `map_anonymous` made at `pointer`.
+#[cfg(windows)]
+fn unmap(pointer: NonNull<u8>, _length: u64) {
+    use windows_sys::Win32::System::Memory::{VirtualFree, MEM_RELEASE};
+
+    // SAFETY: the original allocation base, which nothing uses any more.
+    unsafe { VirtualFree(pointer.as_ptr().cast(), 0, MEM_RELEASE) };
+}
+
 /// No anonymous pages are mapped on this system: the class is unchecked.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn pointer_pages(_device: &Device, _length: u64) -> Option<ClassPages> {
     None
 }
@@ -968,15 +997,7 @@ impl Bytes {
 
 /// The host's page size.
 fn host_page() -> u64 {
-    #[cfg(unix)]
-    {
-        // SAFETY: a query of the page size, with no argument.
-        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-        if let Ok(page) = u64::try_from(page) {
-            if page.is_power_of_two() {
-                return page;
-            }
-        }
-    }
-    4096
+    crate::host_memory::host_page()
+        .filter(|page| page.is_power_of_two())
+        .unwrap_or(4096)
 }
