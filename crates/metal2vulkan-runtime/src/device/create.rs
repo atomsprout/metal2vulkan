@@ -1241,10 +1241,12 @@ pub(crate) fn enable_set(description: &DeviceDescription, options: &DeviceOption
 /// stderr, with what is enabled after that. Withholding one that another enabled one requires
 /// refuses the device, as for the options' sets.
 ///
-/// Without the variable, one card family has a list of its own: AMD's Radeon RX 9000 cards (device
-/// IDs 0x75xx) are made without `DynamicRenderingLocalRead`, `ShaderMaximalReconvergence` and
-/// `ShaderQuadControl`, and without the two extensions that carry them. Reported on Windows with
-/// AMD's driver 26.11.2 (atomsprout/vphone-windows issue 12, December 2026).
+/// Without the variable, AMD cards have a list of their own. The Radeon RX 9000 cards
+/// (device IDs 0x75xx) are made without `DynamicRenderingLocalRead`,
+/// `ShaderMaximalReconvergence` and `ShaderQuadControl`, and without the two extensions that
+/// carry them. The Radeon RX 7700 XT (0x747e) is made without the reconvergence and quad-control
+/// names only, which is the list its report used. Reported on Windows with
+/// AMD's driver 26.11.2 (atomsprout/vphone-windows issues 12 and 49, December 2026).
 ///
 /// With `DynamicRenderingLocalRead`, an RX 9060 XT (0x7590) and an RX 9070 (0x7550) reached iOS's
 /// Home Screen and crashed soon after; the RX 9060 XT stayed up and opened apps without it. An RX
@@ -1261,23 +1263,34 @@ pub(crate) fn enable_set(description: &DeviceDescription, options: &DeviceOption
 ///
 /// Setting the variable, to `none` for nothing, replaces the list.
 /// The names a card family is made without where `VPHONE_VK_WITHHOLD` says nothing, in lower case:
-/// AMD's Radeon RX 9000 cards (device IDs 0x75xx), and no other card. [`withhold_by_name`] says
-/// what each name is for.
+/// AMD's Radeon RX 9000 cards (device IDs 0x75xx) and the Radeon RX 7700 XT (0x747e), whose list
+/// is shorter, and no other card. [`withhold_by_name`] says what each name is for.
 fn family_withhold(vendor_id: u32, device_id: u32) -> Vec<String> {
     const AMD: u32 = 0x1002;
-    if vendor_id != AMD || device_id & 0xff00 != 0x7500 {
+    if vendor_id != AMD {
         return Vec::new();
     }
-    [
-        "dynamicrenderinglocalread",
-        "shadermaximalreconvergence",
-        "shaderquadcontrol",
-        "khrshadermaximalreconvergence",
-        "khrshaderquadcontrol",
-    ]
-    .iter()
-    .map(|name| (*name).to_owned())
-    .collect()
+    // The RX 9000 family (0x75xx) also withholds DynamicRenderingLocalRead. The RX 7700 XT
+    // (0x747e) only needed the reconvergence names, which is what its report used.
+    let names: &[&str] = if device_id & 0xff00 == 0x7500 {
+        &[
+            "dynamicrenderinglocalread",
+            "shadermaximalreconvergence",
+            "shaderquadcontrol",
+            "khrshadermaximalreconvergence",
+            "khrshaderquadcontrol",
+        ]
+    } else if device_id == 0x747e {
+        &[
+            "shadermaximalreconvergence",
+            "shaderquadcontrol",
+            "khrshadermaximalreconvergence",
+            "khrshaderquadcontrol",
+        ]
+    } else {
+        return Vec::new();
+    };
+    names.iter().map(|name| (*name).to_owned()).collect()
 }
 
 fn withhold_by_name(set: &mut EnableSet, description: &DeviceDescription) {
@@ -1320,7 +1333,7 @@ fn withhold_by_name(set: &mut EnableSet, description: &DeviceDescription) {
                 .filter(|name| !withheld.iter().any(|w| w.eq_ignore_ascii_case(name)))
                 .collect();
             let why = match family {
-                true => "the default for an AMD Radeon RX 9000 card; VPHONE_VK_WITHHOLD=none keeps them",
+                true => "the default for an AMD Radeon RX 9000 or RX 7700 XT card; VPHONE_VK_WITHHOLD=none keeps them",
                 false => "VPHONE_VK_WITHHOLD",
             };
             eprintln!(
@@ -2521,12 +2534,12 @@ mod tests {
         );
     }
 
-    /// Only AMD's Radeon RX 9000 cards (vendor 0x1002, device IDs 0x75xx) have a list of their own,
-    /// and it holds the names that the reports on those cards point at: an older Radeon, another
-    /// vendor's card with the same device ID, and the family's own ID under another vendor get
-    /// nothing.
+    /// Only AMD's Radeon RX 9000 cards (vendor 0x1002, device IDs 0x75xx) and the Radeon RX 7700 XT
+    /// (0x747e) have a list of their own, and it holds the names that the reports on those cards
+    /// point at; the RX 7700 XT's list is the shorter one. An older Radeon, another vendor's card
+    /// with the same device ID, and the family's own ID under another vendor get nothing.
     #[test]
-    fn only_the_radeon_rx_9000_family_is_made_without_names_of_its_own() {
+    fn only_the_radeon_rx_9000_family_and_rx_7700_xt_are_made_without_names_of_their_own() {
         let rx_9070 = family_withhold(0x1002, 0x7550);
         assert_eq!(
             rx_9070,
@@ -2538,7 +2551,28 @@ mod tests {
                 "khrshaderquadcontrol".to_owned(),
             ]
         );
+        let rx_7700_xt = family_withhold(0x1002, 0x747e);
+        assert_eq!(
+            rx_7700_xt,
+            vec![
+                "shadermaximalreconvergence".to_owned(),
+                "shaderquadcontrol".to_owned(),
+                "khrshadermaximalreconvergence".to_owned(),
+                "khrshaderquadcontrol".to_owned(),
+            ]
+        );
         assert_eq!(family_withhold(0x1002, 0x7590), rx_9070, "RX 9060 XT");
+        assert_eq!(family_withhold(0x1002, 0x747e), rx_7700_xt, "RX 7700 XT");
+        assert_eq!(
+            family_withhold(0x1002, 0x7448),
+            Vec::<String>::new(),
+            "another RDNA 3 card"
+        );
+        assert_eq!(
+            family_withhold(0x10de, 0x747e),
+            Vec::<String>::new(),
+            "NVIDIA"
+        );
         assert_eq!(
             family_withhold(0x1002, 0x75ff),
             rx_9070,

@@ -19,6 +19,11 @@ A full rewrite: nothing of 0.1.0's API or command line remains.
 - **Typed refusals and announced degradations**: input a device cannot run fails with an error that
   names what is missing; a recorded near-equivalent or an extra cost is announced once per device
   with a stable code.
+- **Default device settings**: the Radeon RX 7700 XT (device 0x747e) is made without the
+  reconvergence and quad-control names its report used, after a reporter confirmed that list
+  reaches the Home Screen on that card (atomsprout/vphone-windows issue 49). The RX 9000 cards
+  also withhold `DynamicRenderingLocalRead`. The default path has not been run on the card; the
+  reporter used the variable by hand.
 - **Validation tooling** (unpublished): authored cases run on Metal and on Vulkan and compared,
   plus bounded audits over a private corpus.
 - **License**: dual-licensed `GPL-2.0-or-later OR LGPL-3.0-or-later`; 0.1.0 was `LGPL-3.0-or-later`.
